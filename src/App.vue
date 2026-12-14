@@ -515,6 +515,7 @@ async function git_init() {
                     <span>{{ selectedLineKeys.size }} selected lines</span>
                     <button v-if="selectedChange.kind === 'unstaged'" class="file-action" :disabled="busyFileKey !== null" @click="applySelectedLines('stage')">Stage selected</button>
                     <button v-else class="file-action" :disabled="busyFileKey !== null" @click="applySelectedLines('unstage')">Unstage selected</button>
+                    <button v-if="selectedChange.kind === 'unstaged'" class="file-action destructive-action" :disabled="busyFileKey !== null" @click="applySelectedLines('discard')">Discard selected</button>
                   </div>
                   <div v-for="(hunk, hunkIndex) in selectedChange.file.hunks" :key="hunkIndex" class="diff-hunk">
                     <div class="hunk-heading">

@@ -1,10 +1,10 @@
 # Ocena gotowości do release'u
 
-Stan na 14 grudnia 2026 r. — **projekt nie jest jeszcze gotowy do publicznego wydania**.
+Stan na 15 grudnia 2026 r. — **projekt nie jest jeszcze gotowy do publicznego wydania**.
 
 ## Sprawdzone
 
-- `cargo test` — 7 testów integrujących operacje z tymczasowymi repozytoriami Git; wszystkie zaliczone.
+- `cargo test` — 17 testów integrujących operacje z tymczasowymi repozytoriami Git; wszystkie zaliczone.
 - `npm run build` — sprawdzenie TypeScript i produkcyjny build Vite; zaliczone.
 - `npm run tauri build -- --bundles deb,rpm` — frontend, zoptymalizowany binarny build Linuksa oraz pakiety `.deb` i `.rpm` zaliczone. Pakiety mają poprawny opis, ale zawierają placeholder `Maintainer: you`. Instalatorów nie uruchamiano.
 - Próba domyślnego `npm run tauri build` — AppImage nie powstał; bundlowanie zakończyło się `failed to run linuxdeploy`.
@@ -17,8 +17,7 @@ Stan na 14 grudnia 2026 r. — **projekt nie jest jeszcze gotowy do publicznego 
 | Bloker | Dlaczego blokuje | Wymagane działanie |
 |---|---|---|
 | Brak licencji projektu | Odbiorcy nie mają określonych praw do używania i rozpowszechniania kodu. | Właściciel projektu wybiera licencję; następnie dodać jej tekst i informację do README. |
-| Brak selekcji pojedynczych linii | Obecnie można stage/unstage/discard całe pliki i hunki. Obiecany workflow linii nie jest gotowy. | Zaimplementować bezpieczną obsługę linii i testy rzeczywistego indexu/working tree, w tym mieszanych zmian. |
-| Niepełny zakres discard | Discard całego pliku i hunka działa; discard wybranych linii jeszcze nie istnieje. | Dodać discard linii z walidacją aktualnego diffu oraz testami braku zmian poza wyborem. |
+| Brak ręcznej walidacji operacji częściowych | Stage/unstage/discard hunka i linii mają testy na tymczasowym repozytorium, ale jeszcze nie zostały sprawdzone w działającej aplikacji. | Przejść ręczną checklistę na różnych repozytoriach, w tym mieszane staged/unstaged zmiany i edycję zewnętrzną. |
 | Nieuzupełnione dane wydawcy | W wygenerowanym pakiecie nadal widnieje maintainer `you`. | Ustawić wydawcę/maintainera zgodnie z nazwą, której właściciel chce używać publicznie, a potem sprawdzić metadane odtworzonych pakietów. |
 | Brak CI i macierzy platform | Nie ma powtarzalnej walidacji zmian ani potwierdzonych artefaktów dla deklarowanych systemów. | Dodać CI dla testów i buildów; ustalić pierwszą wspieraną platformę i sprawdzić jej artefakt instalacyjny. |
 | CSP wyłączone w konfiguracji | `csp` ma wartość `null`; polityka bezpieczeństwa treści nie ogranicza źródeł. | Ustawić i zweryfikować politykę zgodną z zasobami aplikacji przed publikacją. |
@@ -37,4 +36,4 @@ Konfiguracja Tauri ma `targets: "all"`, ale samo ustawienie nie potwierdza dzia�
 
 ## Uwagi do obecnego workflow
 
-Stage/unstage całego pliku oraz stage/unstage/discard hunków ponownie odczytują stan repozytorium i odrzucają nieaktualny token diffu. Operacje blokują pliki konfliktowe. Commit używa indexu i po sukcesie odświeża historię oraz status. Te ścieżki mają testy na rzeczywistym indexie i working tree; potrzebują jeszcze ręcznej walidacji w aplikacji.
+Stage/unstage całego pliku oraz stage/unstage/discard hunków i linii ponownie odczytują stan repozytorium i odrzucają nieaktualny token diffu. Operacje blokują pliki konfliktowe. Commit używa indexu i po sukcesie odświeża historię oraz status. Te ścieżki mają testy na rzeczywistym indexie i working tree; potrzebują jeszcze ręcznej walidacji w aplikacji. Operacje częściowe są celowo wyłączone dla plików binarnych, nowych, usuniętych, przemianowanych, kopiowanych i zmienionych typów.

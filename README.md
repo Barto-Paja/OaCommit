@@ -4,7 +4,7 @@ OaCommit is a desktop Git client built with Tauri 2, Vue 3, TypeScript, Rust, an
 
 ## Current status
 
-This project is under active development and is **not ready for a public release**. Whole-file stage/unstage, text-hunk stage/unstage/discard, and commits from the index are implemented. Selecting individual lines is not implemented yet. Partial hunk actions are unavailable for binary, added, deleted, and renamed files. See [the release readiness assessment](docs/release-readiness.md) for verified builds and remaining release blockers.
+This project is under active development and is **not ready for a public release**. Whole-file and partial text stage/unstage/discard, plus commits from the index, are implemented. Partial actions are unavailable for binary, added, deleted, renamed, copied, and type-changed files. See [the release readiness assessment](docs/release-readiness.md) for verified builds and remaining release blockers.
 
 The repository currently has no `LICENSE`. Do not assume that the source is available under an open source license until one is selected and added.
 
@@ -35,15 +35,14 @@ The available bundle formats depend on the host platform and its Tauri build dep
 
 1. Open OaCommit and choose a local Git repository.
 2. Review the **Staged** and **Unstaged** file lists and select a file to inspect its diff.
-3. Use **Stage** or **Unstage** for a whole file. For supported text files, use the hunk controls to move or discard one hunk.
+3. Use **Stage** or **Unstage** for a whole file. For supported text files, select added or removed lines with the checkboxes, then stage, unstage, or discard that selection; hunk controls are available as well.
 4. Enter a commit message and commit the staged changes. Only the index is committed; remaining working tree edits stay unstaged.
 
 Discard is destructive. The app asks for confirmation and checks that the displayed change has not gone stale before applying the operation.
 
 ## Known limitations
 
-- Individual-line stage, unstage, and discard are not available.
-- Partial hunk operations do not support binary, added, deleted, or renamed files.
+- Partial hunk and line operations do not support binary, added, deleted, renamed, copied, or type-changed files.
 - Conflict resolution, remote synchronization, and support for Windows/macOS have not been verified as release features.
 - A Git author name and email must be configured for commits.
 
