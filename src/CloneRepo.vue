@@ -101,7 +101,7 @@ async function selectFolder() {
   border: 1px solid var(--border-strong);
   border-radius: 6px;
   color: var(--text-primary);
-  background: #0b1118;
+  background: var(--input-background);
   font-size: 12px;
 }
 
@@ -129,9 +129,15 @@ async function selectFolder() {
 }
 
 .btn-primary {
-  border-color: rgba(48, 226, 205, 0.4);
-  color: var(--accent-cyan);
-  background: rgba(48, 226, 205, 0.09);
+  border-color: var(--accent-primary-border);
+  color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+}
+
+.btn-primary:hover:not(:disabled) {
+  border-color: var(--accent-primary-hover);
+  color: var(--accent-on-primary);
+  background: var(--accent-primary-hover);
 }
 
 .btn:disabled {
@@ -141,7 +147,7 @@ async function selectFolder() {
 
 .error-message {
   margin: 12px 0 0;
-  color: var(--accent-red);
+  color: var(--git-error);
   font-size: 12px;
 }
 </style>

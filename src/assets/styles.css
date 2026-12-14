@@ -1,20 +1,135 @@
 :root {
-  color-scheme: dark;
+  color-scheme: light;
   font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
+
+  /* Ancient Oak is the default palette. */
+  --surface-ground: #f5f3e9;
+  --surface-panel: #e8eee1;
+  --surface-raised: #fbfaf4;
+  --surface-hover: #e3eadc;
+  --surface-topbar: #fbfaf4;
+  --surface-sidebar: #e7ecdf;
+  --surface-card: #fbfaf4;
+  --surface-diff-header: #eef1e8;
+  --surface-hunk: #e7ecdf;
+  --border-subtle: #b8c9a8;
+  --border-strong: #78966a;
+  --text-primary: #39483a;
+  --text-secondary: #4d5c4b;
+  --text-muted: #586653;
+  --accent-primary: #426b4a;
+  --accent-primary-hover: #39483a;
+  --accent-on-primary: #f5f3e9;
+  --accent-primary-soft: rgba(120, 150, 106, 0.14);
+  --accent-primary-border: #78966a;
+  --accent-primary-glow: rgba(66, 107, 74, 0.16);
+  --accent-secondary: #78966a;
+  --git-branch: #426b4a;
+  --git-commit: #d9ac69;
+  --git-commit-text: #39483a;
+  --git-merge: #74618b;
+  --git-success: #426b4a;
+  --git-error: #a34f3b;
+  --git-error-surface: #f2dfd5;
+  --git-warning: #805a2c;
+  --git-modified: #596057;
+  --git-badge: #d9ac69;
+  --git-badge-text: #39483a;
+  --input-background: #fffef9;
+  --selection-text: #f5f3e9;
+  --glow-primary: transparent;
+  --diff-add-bg: rgba(66, 107, 74, 0.1);
+  --diff-remove-bg: rgba(195, 106, 79, 0.12);
+  --scrollbar-track: #e8eee1;
+  --scrollbar-thumb: #9eb28f;
+}
+
+:root[data-theme="cyber"] {
+  color-scheme: dark;
   --surface-ground: #090d13;
   --surface-panel: #111923;
   --surface-raised: #121b25;
   --surface-hover: #172530;
+  --surface-topbar: #0a0f16;
+  --surface-sidebar: rgba(14, 21, 30, 0.96);
+  --surface-card: linear-gradient(145deg, #141d28, #0f161f);
+  --surface-diff-header: rgba(18, 26, 36, 0.98);
+  --surface-hunk: rgba(122, 147, 168, 0.09);
   --border-subtle: #202d39;
   --border-strong: #304353;
   --text-primary: #e7f0f5;
   --text-secondary: #b0bec8;
   --text-muted: #748693;
-  --accent-cyan: #42e3d0;
-  --accent-violet: #aa8aff;
-  --accent-red: #ff6b85;
+  --accent-primary: #42e3d0;
+  --accent-primary-hover: #7af2e4;
+  --accent-on-primary: #06120f;
+  --accent-primary-soft: rgba(48, 226, 205, 0.09);
+  --accent-primary-border: rgba(48, 226, 205, 0.4);
+  --accent-primary-glow: rgba(48, 226, 205, 0.45);
+  --accent-secondary: #aa8aff;
+  --git-branch: #42e3d0;
+  --git-commit: #ffd166;
+  --git-commit-text: #1b1b16;
+  --git-merge: #aa8aff;
+  --git-success: #54e6b1;
+  --git-error: #ff6b85;
+  --git-error-surface: rgba(255, 91, 120, 0.1);
+  --git-warning: #ffb86b;
+  --git-modified: #a5b0bc;
+  --git-badge: #42e3d0;
+  --git-badge-text: #06120f;
+  --input-background: #0b1118;
+  --selection-text: #06120f;
+  --glow-primary: rgba(35, 213, 192, 0.08);
+  --diff-add-bg: rgba(44, 197, 138, 0.1);
+  --diff-remove-bg: rgba(255, 91, 120, 0.11);
+  --scrollbar-track: #0c1219;
+  --scrollbar-thumb: #334451;
+}
+
+:root[data-theme="holy-cream"] {
+  color-scheme: light;
+  --surface-ground: #f0dca9;
+  --surface-panel: #f5e6c8;
+  --surface-raised: #fff5dc;
+  --surface-hover: #ead39a;
+  --surface-topbar: #f7e9c4;
+  --surface-sidebar: #edddb5;
+  --surface-card: #f7e9c4;
+  --surface-diff-header: #efddb1;
+  --surface-hunk: #ead9b1;
+  --border-subtle: #c9b36f;
+  --border-strong: #d4af37;
+  --text-primary: #252321;
+  --text-secondary: #65452f;
+  --text-muted: #5a402f;
+  --accent-primary: #7a1725;
+  --accent-primary-hover: #59101b;
+  --accent-on-primary: #fffaf3;
+  --accent-primary-soft: rgba(122, 23, 37, 0.09);
+  --accent-primary-border: rgba(212, 175, 55, 0.65);
+  --accent-primary-glow: rgba(122, 23, 37, 0.25);
+  --accent-secondary: #283c32;
+  --git-branch: #283c32;
+  --git-commit: #d4af37;
+  --git-commit-text: #252321;
+  --git-merge: #e9a0a5;
+  --git-success: #557a56;
+  --git-error: #7a1725;
+  --git-error-surface: #f1d7d0;
+  --git-warning: #a46b27;
+  --git-modified: #77766f;
+  --git-badge: #e9a0a5;
+  --git-badge-text: #252321;
+  --input-background: #fff8e6;
+  --selection-text: #fff5dc;
+  --glow-primary: rgba(212, 175, 55, 0.07);
+  --diff-add-bg: rgba(40, 60, 50, 0.1);
+  --diff-remove-bg: rgba(122, 23, 37, 0.1);
+  --scrollbar-track: #f5e6c8;
+  --scrollbar-thumb: #b9a98b;
 }
 
 *,
@@ -38,23 +153,26 @@ body {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
 }
 
-button {
+button,
+select {
   color: inherit;
 }
 
 button:focus-visible,
-input:focus-visible {
-  outline: 2px solid var(--accent-cyan);
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent-primary);
   outline-offset: 2px;
 }
 
 ::selection {
-  color: #06120f;
-  background: var(--accent-cyan);
+  color: var(--selection-text);
+  background: var(--accent-primary);
 }
 
 ::-webkit-scrollbar {
@@ -63,15 +181,15 @@ input:focus-visible {
 }
 
 ::-webkit-scrollbar-track {
-  background: #0c1219;
+  background: var(--scrollbar-track);
 }
 
 ::-webkit-scrollbar-thumb {
-  border: 2px solid #0c1219;
+  border: 2px solid var(--scrollbar-track);
   border-radius: 8px;
-  background: #334451;
+  background: var(--scrollbar-thumb);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #4c6574;
+  background: var(--border-strong);
 }
