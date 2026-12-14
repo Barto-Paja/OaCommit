@@ -65,8 +65,34 @@ async fn get_git_log(
 }
 
 #[tauri::command]
-fn get_working_tree_changes(repo_path: String) -> Result<ChangeSnapshot, String> {
-    changes::load(&repo_path)
+async fn get_working_tree_changes(repo_path: String) -> Result<ChangeSnapshot, String> {
+    tokio::task::spawn_blocking(move || changes::load(&repo_path))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn stage_file(
+    repo_path: String,
+    path_key: String,
+    expected_token: String,
+) -> Result<ChangeSnapshot, String> {
+    tokio::task::spawn_blocking(move || changes::stage_file(&repo_path, &path_key, &expected_token))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn unstage_file(
+    repo_path: String,
+    path_key: String,
+    expected_token: String,
+) -> Result<ChangeSnapshot, String> {
+    tokio::task::spawn_blocking(move || {
+        changes::unstage_file(&repo_path, &path_key, &expected_token)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn extract_repo_name(url: &str) -> Option<String> {
@@ -125,6 +151,8 @@ pub fn run() {
             get_remote_branches,
             get_local_branches,
             get_working_tree_changes,
+            stage_file,
+            unstage_file,
             git_init,
             git_clone
         ])

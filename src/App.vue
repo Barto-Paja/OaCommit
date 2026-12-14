@@ -30,6 +30,10 @@ interface DiffHunk {
 
 interface FileChange {
   path: string;
+  path_key: string;
+  old_path: string | null;
+  old_path_key: string | null;
+  snapshot_token: string;
   status: string;
   binary: boolean;
   hunks: DiffHunk[];
@@ -39,6 +43,7 @@ interface ChangeSnapshot {
   staged: FileChange[];
   unstaged: FileChange[];
   conflicts: string[];
+  conflict_keys: string[];
 }
 
 type ThemeName = "ancient-oak" | "cyber" | "holy-cream";
@@ -67,7 +72,9 @@ const remote_branches = ref<[string, string][]>([]);
 const show_clone_repo_popup = ref(false);
 const loading = ref(false);
 const errorMessage = ref("");
-const changes = ref<ChangeSnapshot>({ staged: [], unstaged: [], conflicts: [] });
+const operationError = ref("");
+const busyFileKey = ref<string | null>(null);
+const changes = ref<ChangeSnapshot>({ staged: [], unstaged: [], conflicts: [], conflict_keys: [] });
 const selectedChange = ref<{
   file: FileChange;
   kind: "staged" | "unstaged";
@@ -76,6 +83,7 @@ const selectedChange = ref<{
 async function loadRepository(path: string) {
   loading.value = true;
   errorMessage.value = "";
+  operationError.value = "";
 
   try {
     const [nextCommits, nextLocalBranches, nextRemoteBranches, nextChanges] = await Promise.all([
@@ -97,12 +105,45 @@ async function loadRepository(path: string) {
     commits.value = [];
     local_branches.value = [];
     remote_branches.value = [];
-    changes.value = { staged: [], unstaged: [], conflicts: [] };
+    changes.value = { staged: [], unstaged: [], conflicts: [], conflict_keys: [] };
     selectedChange.value = null;
     selectedCommit.value = null;
   }
   finally {
     loading.value = false;
+  }
+}
+
+async function updateFileStage(file: FileChange, operation: "stage_file" | "unstage_file") {
+  if (!name.value) {
+    return;
+  }
+
+  busyFileKey.value = file.path_key;
+  operationError.value = "";
+
+  try {
+    changes.value = await invoke<ChangeSnapshot>(operation, {
+      repoPath: name.value,
+      pathKey: file.path_key,
+      expectedToken: file.snapshot_token,
+    });
+    selectedChange.value = null;
+  }
+  catch (error) {
+    operationError.value = String(error);
+    try {
+      changes.value = await invoke<ChangeSnapshot>("get_working_tree_changes", {
+        repoPath: name.value,
+      });
+      selectedChange.value = null;
+    }
+    catch (refreshError) {
+      errorMessage.value = String(refreshError);
+    }
+  }
+  finally {
+    busyFileKey.value = null;
   }
 }
 
@@ -222,6 +263,9 @@ async function git_init() {
           <button class="action-button action-primary" @click="get_git_log">Choose local repository</button>
         </div>
         <template v-else>
+          <div v-if="operationError" class="operation-error" role="alert">
+            <span>!</span> {{ operationError }}
+          </div>
           <section class="content-panel changes-panel" aria-label="Working tree changes">
             <div class="panel-heading">
               <div>
@@ -237,32 +281,46 @@ async function git_init() {
                   <h2><span class="section-indicator staged-indicator" /> Staged</h2>
                   <span>{{ changes.staged.length }}</span>
                 </div>
-                <button
-                  v-for="file in changes.staged"
-                  :key="`staged-${file.path}`"
-                  class="change-file"
-                  :class="{ selected: selectedChange?.file === file && selectedChange.kind === 'staged' }"
-                  @click="selectedChange = { file, kind: 'staged' }"
-                >
-                  <span class="file-status" :class="`status-${file.status}`">{{ file.status.slice(0, 1).toUpperCase() }}</span>
-                  <span class="file-path">{{ file.path }}</span>
-                </button>
+                <div v-for="file in changes.staged" :key="`staged-${file.path_key}`" class="change-row">
+                  <button
+                    class="change-file"
+                    :class="{ selected: selectedChange?.file === file && selectedChange.kind === 'staged' }"
+                    @click="selectedChange = { file, kind: 'staged' }"
+                  >
+                    <span class="file-status" :class="`status-${file.status}`">{{ file.status.slice(0, 1).toUpperCase() }}</span>
+                    <span class="file-path" :title="file.path">{{ file.path }}</span>
+                  </button>
+                  <button
+                    class="file-action"
+                    :disabled="busyFileKey !== null"
+                    @click.stop="updateFileStage(file, 'unstage_file')"
+                  >
+                    {{ busyFileKey === file.path_key ? '…' : 'Unstage' }}
+                  </button>
+                </div>
                 <div v-if="!changes.staged.length" class="list-empty">Nothing staged</div>
 
                 <div class="change-section-heading unstaged-heading">
                   <h2><span class="section-indicator unstaged-indicator" /> Unstaged</h2>
                   <span>{{ changes.unstaged.length }}</span>
                 </div>
-                <button
-                  v-for="file in changes.unstaged"
-                  :key="`unstaged-${file.path}`"
-                  class="change-file"
-                  :class="{ selected: selectedChange?.file === file && selectedChange.kind === 'unstaged' }"
-                  @click="selectedChange = { file, kind: 'unstaged' }"
-                >
-                  <span class="file-status" :class="`status-${file.status}`">{{ file.status.slice(0, 1).toUpperCase() }}</span>
-                  <span class="file-path">{{ file.path }}</span>
-                </button>
+                <div v-for="file in changes.unstaged" :key="`unstaged-${file.path_key}`" class="change-row">
+                  <button
+                    class="change-file"
+                    :class="{ selected: selectedChange?.file === file && selectedChange.kind === 'unstaged' }"
+                    @click="selectedChange = { file, kind: 'unstaged' }"
+                  >
+                    <span class="file-status" :class="`status-${file.status}`">{{ file.status.slice(0, 1).toUpperCase() }}</span>
+                    <span class="file-path" :title="file.path">{{ file.path }}</span>
+                  </button>
+                  <button
+                    class="file-action"
+                    :disabled="busyFileKey !== null"
+                    @click.stop="updateFileStage(file, 'stage_file')"
+                  >
+                    {{ busyFileKey === file.path_key ? '…' : 'Stage' }}
+                  </button>
+                </div>
                 <div v-if="!changes.unstaged.length" class="list-empty">Nothing unstaged</div>
 
                 <div v-for="path in changes.conflicts" :key="path" class="conflict-item">Conflict · {{ path }}</div>
@@ -446,8 +504,12 @@ async function git_init() {
 .section-indicator { width: 7px; height: 7px; border-radius: 2px; }
 .staged-indicator { background: var(--accent-primary); box-shadow: 0 0 8px var(--accent-primary-glow); }
 .unstaged-indicator { background: var(--git-merge); }
+.change-row { display: flex; align-items: center; gap: 4px; }
 .change-file { width: 100%; min-width: 0; display: flex; align-items: center; gap: 9px; padding: 8px 7px; border: 1px solid transparent; border-radius: 5px; color: var(--text-secondary); background: transparent; text-align: left; cursor: pointer; }
 .change-file:hover, .change-file.selected { border-color: var(--border-subtle); color: var(--text-primary); background: var(--surface-hover); }
+.file-action { flex: none; padding: 5px 7px; border: 1px solid var(--border-subtle); border-radius: 5px; color: var(--accent-primary); background: var(--surface-raised); font-size: 10px; cursor: pointer; }
+.file-action:hover:not(:disabled) { border-color: var(--accent-primary); background: var(--surface-hover); }
+.file-action:disabled { opacity: 0.55; cursor: wait; }
 .file-status { min-width: 24px; flex: none; color: var(--git-success); font: 700 10px ui-monospace, SFMono-Regular, Consolas, monospace; text-transform: uppercase; }
 .status-added { color: var(--git-success); }
 .status-modified, .status-typechanged { color: var(--git-modified); }
@@ -457,6 +519,8 @@ async function git_init() {
 .list-empty { padding: 6px 7px; color: var(--text-muted); font-size: 11px; }
 .clean-state { display: flex; align-items: center; gap: 8px; padding: 14px 8px; color: var(--git-success); font-size: 12px; }
 .conflict-item { padding: 8px; color: var(--git-error); font-size: 11px; }
+.operation-error { display: flex; align-items: flex-start; gap: 9px; margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--git-error); border-radius: 7px; color: var(--git-error); background: var(--git-error-surface); font-size: 12px; overflow-wrap: anywhere; }
+.operation-error span { font-weight: 800; }
 .diff-view { min-width: 0; overflow: auto; max-height: 440px; }
 .diff-heading { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 15px; border-bottom: 1px solid var(--border-subtle); background: var(--surface-diff-header); }
 .diff-heading h2 { overflow: hidden; margin: 4px 0 0; color: var(--text-primary); font: 12px ui-monospace, SFMono-Regular, Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; }
