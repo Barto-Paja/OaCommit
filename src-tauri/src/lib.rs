@@ -150,6 +150,27 @@ async fn create_commit(repo_path: String, message: String) -> Result<(), String>
         .map_err(|error| error.to_string())?
 }
 
+#[tauri::command]
+async fn apply_lines(
+    repo_path: String,
+    path_key: String,
+    expected_token: String,
+    operation: String,
+    selected_lines: Vec<changes::DiffLineSelection>,
+) -> Result<ChangeSnapshot, String> {
+    tokio::task::spawn_blocking(move || {
+        changes::apply_lines(
+            &repo_path,
+            &path_key,
+            &expected_token,
+            &operation,
+            &selected_lines,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 fn extract_repo_name(url: &str) -> Option<String> {
     let url = url.trim_end_matches(".git"); // Usuń ".git" na końcu, jeśli istnieje
     let parts: Vec<&str> = url.rsplit('/').collect(); // Podziel URL od końca
@@ -212,6 +233,7 @@ pub fn run() {
             discard_file,
             discard_hunks,
             create_commit,
+            apply_lines,
             git_init,
             git_clone
         ])

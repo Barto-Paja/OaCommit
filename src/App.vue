@@ -76,6 +76,7 @@ const operationError = ref("");
 const busyFileKey = ref<string | null>(null);
 const commitMessage = ref("");
 const committing = ref(false);
+const selectedLineKeys = ref(new Set<string>());
 const changes = ref<ChangeSnapshot>({ staged: [], unstaged: [], conflicts: [], conflict_keys: [] });
 const selectedChange = ref<{
   file: FileChange;
@@ -197,7 +198,63 @@ async function updateHunkStage(hunkIndex: number) {
 }
 
 function supportsPartialChange(file: FileChange) {
-  return !file.binary && !["added", "deleted", "renamed"].includes(file.status);
+  return !file.binary && !["added", "deleted", "renamed", "copied", "typechanged"].includes(file.status);
+}
+
+function selectChange(file: FileChange, kind: "staged" | "unstaged") {
+  selectedChange.value = { file, kind };
+  selectedLineKeys.value = new Set();
+}
+
+function toggleDiffLine(hunkIndex: number, lineIndex: number) {
+  const key = `${hunkIndex}:${lineIndex}`;
+  const next = new Set(selectedLineKeys.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  selectedLineKeys.value = next;
+}
+
+function isDiffLineSelected(hunkIndex: number, lineIndex: number) {
+  return selectedLineKeys.value.has(`${hunkIndex}:${lineIndex}`);
+}
+
+async function applySelectedLines(operation: "stage" | "unstage" | "discard") {
+  if (!name.value || !selectedChange.value || !selectedLineKeys.value.size) return;
+  const { file, kind } = selectedChange.value;
+  if ((operation === "stage" || operation === "discard") && kind !== "unstaged") return;
+  if (operation === "unstage" && kind !== "staged") return;
+  if (operation === "discard" && !window.confirm(`Discard the selected lines in ${file.path}? This cannot be undone.`)) return;
+  const selectedLines = [...selectedLineKeys.value].map((key) => {
+    const [hunkIndex, lineIndex] = key.split(":").map(Number);
+    return { hunkIndex, lineIndex };
+  });
+  busyFileKey.value = file.path_key;
+  operationError.value = "";
+  try {
+    changes.value = await invoke<ChangeSnapshot>("apply_lines", {
+      repoPath: name.value,
+      pathKey: file.path_key,
+      expectedToken: file.snapshot_token,
+      operation,
+      selectedLines,
+    });
+    selectedChange.value = null;
+    selectedLineKeys.value = new Set();
+  }
+  catch (error) {
+    operationError.value = String(error);
+    try {
+      changes.value = await invoke<ChangeSnapshot>("get_working_tree_changes", { repoPath: name.value });
+      selectedChange.value = null;
+      selectedLineKeys.value = new Set();
+    }
+    catch (refreshError) {
+      errorMessage.value = String(refreshError);
+    }
+  }
+  finally {
+    busyFileKey.value = null;
+  }
 }
 
 async function discardFile(file: FileChange) {
@@ -395,7 +452,7 @@ async function git_init() {
                   <button
                     class="change-file"
                     :class="{ selected: selectedChange?.file === file && selectedChange.kind === 'staged' }"
-                    @click="selectedChange = { file, kind: 'staged' }"
+                    @click="selectChange(file, 'staged')"
                   >
                     <span class="file-status" :class="`status-${file.status}`">{{ file.status.slice(0, 1).toUpperCase() }}</span>
                     <span class="file-path" :title="file.path">{{ file.path }}</span>
@@ -418,7 +475,7 @@ async function git_init() {
                   <button
                     class="change-file"
                     :class="{ selected: selectedChange?.file === file && selectedChange.kind === 'unstaged' }"
-                    @click="selectedChange = { file, kind: 'unstaged' }"
+                    @click="selectChange(file, 'unstaged')"
                   >
                     <span class="file-status" :class="`status-${file.status}`">{{ file.status.slice(0, 1).toUpperCase() }}</span>
                     <span class="file-path" :title="file.path">{{ file.path }}</span>
@@ -454,6 +511,11 @@ async function git_init() {
                     <span class="file-status" :class="`status-${selectedChange.file.status}`">{{ selectedChange.file.status }}</span>
                   </div>
                   <p v-if="selectedChange.file.binary" class="binary-note">Binary file · text diff unavailable</p>
+                  <div v-if="selectedLineKeys.size && supportsPartialChange(selectedChange.file)" class="line-actions">
+                    <span>{{ selectedLineKeys.size }} selected lines</span>
+                    <button v-if="selectedChange.kind === 'unstaged'" class="file-action" :disabled="busyFileKey !== null" @click="applySelectedLines('stage')">Stage selected</button>
+                    <button v-else class="file-action" :disabled="busyFileKey !== null" @click="applySelectedLines('unstage')">Unstage selected</button>
+                  </div>
                   <div v-for="(hunk, hunkIndex) in selectedChange.file.hunks" :key="hunkIndex" class="diff-hunk">
                     <div class="hunk-heading">
                       <pre class="hunk-header">{{ hunk.header }}</pre>
@@ -472,6 +534,15 @@ async function git_init() {
                       >Discard hunk</button>
                     </div>
                     <div v-for="(line, lineIndex) in hunk.lines" :key="lineIndex" class="diff-line" :class="`diff-${line.origin === '+' ? 'add' : line.origin === '-' ? 'remove' : 'context'}`">
+                      <input
+                        v-if="(line.origin === '+' || line.origin === '-') && supportsPartialChange(selectedChange.file)"
+                        type="checkbox"
+                        class="line-select"
+                        :checked="isDiffLineSelected(hunkIndex, lineIndex)"
+                        :aria-label="`Select ${line.origin === '+' ? 'added' : 'removed'} line ${line.new_lineno ?? line.old_lineno ?? ''}`"
+                        @change="toggleDiffLine(hunkIndex, lineIndex)"
+                      />
+                      <span v-else class="line-select-spacer" />
                       <span class="line-number">{{ line.old_lineno ?? line.new_lineno ?? '' }}</span>
                       <span class="line-origin">{{ line.origin }}</span>
                       <code>{{ line.content }}</code>
@@ -681,7 +752,11 @@ async function git_init() {
 .hunk-heading { display: flex; align-items: center; gap: 8px; padding-right: 7px; background: var(--surface-hunk); }
 .hunk-heading .hunk-header { flex: 1; min-width: 0; }
 .hunk-header { overflow: hidden; margin: 0; padding: 7px 12px; color: var(--text-secondary); background: var(--surface-hunk); font: 10px ui-monospace, SFMono-Regular, Consolas, monospace; text-overflow: ellipsis; }
-.diff-line { min-width: max-content; display: flex; gap: 10px; padding: 2px 12px; color: var(--text-secondary); font: 11px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.line-actions { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: flex-end; gap: 7px; padding: 7px 10px; border-bottom: 1px solid var(--border-subtle); background: var(--surface-diff-header); }
+.line-actions span { margin-right: auto; color: var(--text-muted); font-size: 10px; }
+.diff-line { min-width: max-content; display: flex; align-items: center; gap: 10px; padding: 2px 12px; color: var(--text-secondary); font: 11px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.line-select, .line-select-spacer { width: 14px; height: 14px; flex: none; margin: 0; }
+.line-select { accent-color: var(--accent-primary); cursor: pointer; }
 .diff-line code { color: inherit; font: inherit; white-space: pre; }
 .line-number { width: 32px; color: var(--text-muted); text-align: right; user-select: none; }
 .line-origin { width: 8px; color: var(--text-muted); text-align: center; user-select: none; }

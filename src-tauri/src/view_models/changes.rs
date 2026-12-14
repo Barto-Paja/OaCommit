@@ -1,7 +1,7 @@
 use git2::{
     ApplyLocation, ApplyOptions, Delta, Diff, DiffFormat, DiffOptions, ObjectType, Oid, Repository,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Component, PathBuf};
 
 #[derive(Serialize, Default)]
@@ -38,6 +38,24 @@ pub struct DiffLineView {
     pub content: String,
     pub old_lineno: Option<u32>,
     pub new_lineno: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffLineSelection {
+    pub hunk_index: usize,
+    pub line_index: usize,
+}
+
+struct RawDiffLine {
+    origin: char,
+    content: Vec<u8>,
+}
+
+struct RawDiffHunk {
+    old_start: u32,
+    new_start: u32,
+    lines: Vec<RawDiffLine>,
 }
 
 pub fn load(repo_path: &str) -> Result<ChangeSnapshot, String> {
@@ -194,9 +212,9 @@ pub fn apply_hunks(
     }
     let repo = Repository::open(repo_path).map_err(|error| error.to_string())?;
     let snapshot = load(repo_path)?;
-    let (files, location, reverse) = match kind {
-        "unstaged" => (&snapshot.unstaged, ApplyLocation::Index, false),
-        "staged" => (&snapshot.staged, ApplyLocation::Index, true),
+    let (files, location) = match kind {
+        "unstaged" => (&snapshot.unstaged, ApplyLocation::Index),
+        "staged" => (&snapshot.staged, ApplyLocation::Index),
         _ => return Err("Nieprawidłowy typ zmian.".to_string()),
     };
     let file = files
@@ -206,9 +224,13 @@ pub fn apply_hunks(
             "Zmiana jest nieaktualna. Odśwież repozytorium i spróbuj ponownie.".to_string()
         })?;
     ensure_snapshot_current(file, expected_token)?;
-    if file.binary || file.status == "added" || file.status == "deleted" || file.status == "renamed"
+    if file.binary
+        || matches!(
+            file.status.as_str(),
+            "added" | "deleted" | "renamed" | "copied" | "typechanged"
+        )
     {
-        return Err("Częściowa operacja nie jest dostępna dla pliku binarnego, nowego, usuniętego ani zmienionej nazwy.".to_string());
+        return Err("Częściowa operacja nie jest dostępna dla pliku binarnego, nowego, usuniętego, przemianowanego, skopiowanego ani zmienionego typu.".to_string());
     }
     if selected_hunks
         .iter()
@@ -226,15 +248,25 @@ pub fn apply_hunks(
         Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
         Err(error) => return Err(error.to_string()),
     };
-    let mut options = DiffOptions::new();
-    options.pathspec(&path);
-    if reverse {
-        options.reverse(true);
-    }
     let diff = if kind == "staged" {
-        repo.diff_tree_to_index(head_tree.as_ref(), None, Some(&mut options))
+        let mut check_options = DiffOptions::new();
+        check_options.pathspec(&path);
+        let current = repo
+            .diff_tree_to_index(head_tree.as_ref(), None, Some(&mut check_options))
+            .map_err(|error| error.to_string())?;
+        verify_diff_token(&current, path_key, expected_token)?;
+
+        let mut reverse_options = DiffOptions::new();
+        reverse_options.pathspec(&path).reverse(true);
+        repo.diff_tree_to_index(head_tree.as_ref(), None, Some(&mut reverse_options))
     } else {
-        repo.diff_index_to_workdir(None, Some(&mut options))
+        let mut options = DiffOptions::new();
+        options.pathspec(&path);
+        let current = repo
+            .diff_index_to_workdir(None, Some(&mut options))
+            .map_err(|error| error.to_string())?;
+        verify_diff_token(&current, path_key, expected_token)?;
+        Ok(current)
     }
     .map_err(|error| error.to_string())?;
     let mut hunk_index = 0usize;
@@ -265,11 +297,46 @@ pub fn discard_file(
             "Zmiana jest nieaktualna. Odśwież repozytorium i spróbuj ponownie.".to_string()
         })?;
     ensure_snapshot_current(file, expected_token)?;
-    if snapshot.conflict_keys.iter().any(|key| key == path_key) {
+    if snapshot
+        .conflict_keys
+        .iter()
+        .any(|key| key == path_key || file.old_path_key.as_deref() == Some(key.as_str()))
+    {
         return Err("Nie można odrzucić zmian pliku będącego w konflikcie.".to_string());
     }
+    let current_snapshot = load(repo_path)?;
+    let current_file = current_snapshot
+        .unstaged
+        .iter()
+        .find(|current| current.path_key == path_key)
+        .ok_or_else(|| {
+            "Zmiana pliku jest nieaktualna. Odśwież repozytorium i spróbuj ponownie.".to_string()
+        })?;
+    ensure_snapshot_current(current_file, expected_token)?;
     let path = path_from_key(path_key)?;
     if file.status == "added" {
+        let absolute = repo
+            .workdir()
+            .ok_or_else(|| "Repozytorium nie ma working tree".to_string())?
+            .join(&path);
+        std::fs::remove_file(absolute).map_err(|error| error.to_string())?;
+    } else if file.status == "renamed" {
+        let old_path_key = file
+            .old_path_key
+            .as_deref()
+            .ok_or_else(|| "Nie znaleziono pierwotnej ścieżki zmiany nazwy.".to_string())?;
+        let old_path = path_from_key(old_path_key)?;
+        let mut index = repo.index().map_err(|error| error.to_string())?;
+        if index.get_path(&path, 0).is_some() {
+            return Err(
+                "Nie można bezpiecznie odrzucić zmiany nazwy: nowa ścieżka jest już w indexie."
+                    .to_string(),
+            );
+        }
+        let mut checkout = git2::build::CheckoutBuilder::new();
+        checkout.force().path(&old_path);
+        repo.checkout_index(Some(&mut index), Some(&mut checkout))
+            .map_err(|error| error.to_string())?;
         let absolute = repo
             .workdir()
             .ok_or_else(|| "Repozytorium nie ma working tree".to_string())?
@@ -303,9 +370,13 @@ pub fn discard_hunks(
             "Zmiana jest nieaktualna. Odśwież repozytorium i spróbuj ponownie.".to_string()
         })?;
     ensure_snapshot_current(file, expected_token)?;
-    if file.binary || file.status == "added" || file.status == "deleted" || file.status == "renamed"
+    if file.binary
+        || matches!(
+            file.status.as_str(),
+            "added" | "deleted" | "renamed" | "copied" | "typechanged"
+        )
     {
-        return Err("Częściowe odrzucanie nie jest dostępne dla pliku binarnego, nowego, usuniętego ani zmienionej nazwy.".to_string());
+        return Err("Częściowe odrzucanie nie jest dostępne dla pliku binarnego, nowego, usuniętego, przemianowanego, skopiowanego ani zmienionego typu.".to_string());
     }
     if selected_hunks
         .iter()
@@ -317,10 +388,16 @@ pub fn discard_hunks(
         return Err("Nie można odrzucić hunku pliku będącego w konflikcie.".to_string());
     }
     let path = path_from_key(path_key)?;
-    let mut options = DiffOptions::new();
-    options.pathspec(&path).reverse(true);
+    let mut check_options = DiffOptions::new();
+    check_options.pathspec(&path);
+    let current_diff = repo
+        .diff_index_to_workdir(None, Some(&mut check_options))
+        .map_err(|error| error.to_string())?;
+    verify_diff_token(&current_diff, path_key, expected_token)?;
+    let mut reverse_options = DiffOptions::new();
+    reverse_options.pathspec(&path).reverse(true);
     let diff = repo
-        .diff_index_to_workdir(None, Some(&mut options))
+        .diff_index_to_workdir(None, Some(&mut reverse_options))
         .map_err(|error| error.to_string())?;
     let mut hunk_index = 0usize;
     let selected = selected_hunks.to_vec();
@@ -373,6 +450,249 @@ pub fn create_commit(repo_path: &str, message: &str) -> Result<(), String> {
     )
     .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+pub fn apply_lines(
+    repo_path: &str,
+    path_key: &str,
+    expected_token: &str,
+    operation: &str,
+    selected_lines: &[DiffLineSelection],
+) -> Result<ChangeSnapshot, String> {
+    if selected_lines.is_empty() {
+        return Err("Wybierz co najmniej jedną zmienioną linię.".to_string());
+    }
+    let repo = Repository::open(repo_path).map_err(|error| error.to_string())?;
+    let snapshot = load(repo_path)?;
+    let (files, reverse, target_worktree) = match operation {
+        "stage" => (&snapshot.unstaged, false, false),
+        "unstage" => (&snapshot.staged, true, false),
+        "discard" => (&snapshot.unstaged, true, true),
+        _ => return Err("Nieprawidłowa operacja linii.".to_string()),
+    };
+    let file = files
+        .iter()
+        .find(|file| file.path_key == path_key)
+        .ok_or_else(|| {
+            "Zmiana jest nieaktualna. Odśwież repozytorium i spróbuj ponownie.".to_string()
+        })?;
+    ensure_snapshot_current(file, expected_token)?;
+    if file.binary
+        || matches!(
+            file.status.as_str(),
+            "added" | "deleted" | "renamed" | "copied" | "typechanged"
+        )
+    {
+        return Err("Operacje na liniach wymagają zmodyfikowanego, tekstowego pliku o niezmienionej nazwie.".to_string());
+    }
+    if snapshot.conflict_keys.iter().any(|key| key == path_key) {
+        return Err("Nie można modyfikować linii pliku będącego w konflikcie.".to_string());
+    }
+    let path = path_from_key(path_key)?;
+    let mut options = DiffOptions::new();
+    options.pathspec(&path);
+    let head_tree = if operation == "unstage" {
+        match repo.head() {
+            Ok(head) => Some(head.peel_to_tree().map_err(|error| error.to_string())?),
+            Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
+            Err(error) => return Err(error.to_string()),
+        }
+    } else {
+        None
+    };
+    let diff = if operation == "unstage" {
+        repo.diff_tree_to_index(head_tree.as_ref(), None, Some(&mut options))
+    } else {
+        repo.diff_index_to_workdir(None, Some(&mut options))
+    }
+    .map_err(|error| error.to_string())?;
+    verify_diff_token(&diff, path_key, expected_token)?;
+    let raw_hunks = collect_raw_hunks(&diff)?;
+    let selected = selected_lines
+        .iter()
+        .map(|line| (line.hunk_index, line.line_index))
+        .collect::<std::collections::HashSet<_>>();
+    for (hunk_index, line_index) in &selected {
+        let line = raw_hunks
+            .get(*hunk_index)
+            .and_then(|hunk| hunk.lines.get(*line_index))
+            .ok_or_else(|| "Wybrana linia jest nieaktualna. Odśwież repozytorium.".to_string())?;
+        if !matches!(line.origin, '+' | '-') {
+            return Err("Można wybierać tylko dodane lub usunięte linie.".to_string());
+        }
+    }
+    if raw_hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .any(|line| !matches!(line.origin, ' ' | '+' | '-'))
+    {
+        return Err("Częściowa operacja nie obsługuje tego formatu diffu (np. brakującego znaku nowej linii).".to_string());
+    }
+
+    let entry = repo
+        .index()
+        .map_err(|error| error.to_string())?
+        .get_path(&path, 0)
+        .ok_or_else(|| {
+            "Nie znaleziono pliku w indexie. Częściowe operacje wymagają pliku śledzonego."
+                .to_string()
+        })?;
+    let mut worktree_file = None;
+    let base = if target_worktree {
+        use std::io::Read;
+        let absolute = repo
+            .workdir()
+            .ok_or_else(|| "Repozytorium nie ma working tree".to_string())?
+            .join(&path);
+        let metadata = std::fs::symlink_metadata(&absolute).map_err(|error| error.to_string())?;
+        if !metadata.file_type().is_file() {
+            return Err("Discard linii jest dostępny tylko dla zwykłych plików.".to_string());
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&absolute)
+            .map_err(|error| error.to_string())?;
+        let current_metadata =
+            std::fs::symlink_metadata(&absolute).map_err(|error| error.to_string())?;
+        if !current_metadata.file_type().is_file() {
+            return Err("Plik został podmieniony. Odśwież repozytorium.".to_string());
+        }
+        let mut content = Vec::new();
+        file.read_to_end(&mut content)
+            .map_err(|error| error.to_string())?;
+        let expected_blob = diff
+            .deltas()
+            .find_map(|delta| {
+                (delta.new_file().path_bytes() == Some(path.as_os_str().as_encoded_bytes()))
+                    .then_some(delta.new_file().id())
+            })
+            .ok_or_else(|| "Plik zmienił się. Odśwież repozytorium.".to_string())?;
+        if Oid::hash_object(ObjectType::Blob, &content).map_err(|error| error.to_string())?
+            != expected_blob
+        {
+            return Err(
+                "Plik zmienił się od czasu wyświetlenia diffu. Odśwież repozytorium.".to_string(),
+            );
+        }
+        worktree_file = Some(file);
+        content
+    } else {
+        repo.find_blob(entry.id)
+            .map_err(|error| error.to_string())?
+            .content()
+            .to_vec()
+    };
+    let updated = rebuild_from_selected_lines(&base, &raw_hunks, &selected, reverse)?;
+    if target_worktree {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        let mut file =
+            worktree_file.ok_or_else(|| "Nie można otworzyć pliku do modyfikacji.".to_string())?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| error.to_string())?;
+        let mut current_content = Vec::new();
+        file.read_to_end(&mut current_content)
+            .map_err(|error| error.to_string())?;
+        if current_content != base {
+            return Err("Plik zmienił się podczas operacji. Odrzucanie anulowano.".to_string());
+        }
+        file.set_len(0).map_err(|error| error.to_string())?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| error.to_string())?;
+        file.write_all(&updated)
+            .map_err(|error| error.to_string())?;
+    } else {
+        let mut index = repo.index().map_err(|error| error.to_string())?;
+        index
+            .add_frombuffer(&entry, &updated)
+            .map_err(|error| error.to_string())?;
+        index.write().map_err(|error| error.to_string())?;
+    }
+    load(repo_path)
+}
+
+fn collect_raw_hunks(diff: &Diff<'_>) -> Result<Vec<RawDiffHunk>, String> {
+    let mut hunks: Vec<RawDiffHunk> = Vec::new();
+    diff.print(DiffFormat::Patch, |_delta, hunk, line| {
+        if line.origin() == 'H' {
+            if let Some(hunk) = hunk {
+                hunks.push(RawDiffHunk {
+                    old_start: hunk.old_start(),
+                    new_start: hunk.new_start(),
+                    lines: Vec::new(),
+                });
+            }
+        } else if let Some(current) = hunks.last_mut() {
+            current.lines.push(RawDiffLine {
+                origin: line.origin(),
+                content: line.content().to_vec(),
+            });
+        }
+        true
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(hunks)
+}
+
+fn verify_diff_token(diff: &Diff<'_>, path_key: &str, expected_token: &str) -> Result<(), String> {
+    let files = collect_diff(diff)?;
+    let file = files
+        .iter()
+        .find(|file| file.path_key == path_key)
+        .ok_or_else(|| "Diff zmienił się. Odśwież repozytorium i spróbuj ponownie.".to_string())?;
+    ensure_snapshot_current(file, expected_token)
+}
+
+fn rebuild_from_selected_lines(
+    base: &[u8],
+    hunks: &[RawDiffHunk],
+    selected: &std::collections::HashSet<(usize, usize)>,
+    reverse: bool,
+) -> Result<Vec<u8>, String> {
+    let base_lines = base
+        .split_inclusive(|byte| *byte == b'\n')
+        .collect::<Vec<_>>();
+    let mut output = Vec::with_capacity(base.len());
+    let mut cursor = 0usize;
+
+    for (hunk_index, hunk) in hunks.iter().enumerate() {
+        let base_start = if reverse {
+            hunk.new_start
+        } else {
+            hunk.old_start
+        };
+        let start = base_start.saturating_sub(1) as usize;
+        if start < cursor || start > base_lines.len() {
+            return Err("Diff nie pasuje do aktualnego pliku; odśwież repozytorium.".to_string());
+        }
+        for line in &base_lines[cursor..start] {
+            output.extend_from_slice(line);
+        }
+        cursor = start;
+
+        for (line_index, line) in hunk.lines.iter().enumerate() {
+            let is_selected = selected.contains(&(hunk_index, line_index));
+            match (line.origin, reverse, is_selected) {
+                (' ', _, _) | ('-', false, false) | ('+', true, false) => {
+                    let base_line = base_lines.get(cursor).ok_or_else(|| {
+                        "Diff nie pasuje do aktualnego pliku; odśwież repozytorium.".to_string()
+                    })?;
+                    output.extend_from_slice(base_line);
+                    cursor += 1;
+                }
+                ('-', false, true) | ('+', true, true) => {
+                    cursor += 1;
+                }
+                ('+', false, true) | ('-', true, true) => output.extend_from_slice(&line.content),
+                ('+', false, false) | ('-', true, false) => {}
+                _ => return Err("Nieobsługiwany wiersz diffu.".to_string()),
+            }
+        }
+    }
+    for line in &base_lines[cursor..] {
+        output.extend_from_slice(line);
+    }
+    Ok(output)
 }
 
 fn ensure_snapshot_current(file: &FileChange, expected_token: &str) -> Result<(), String> {
@@ -793,5 +1113,347 @@ mod tests {
             "later edit\n"
         );
         assert_eq!(load(test_repo.path()).unwrap().unstaged.len(), 1);
+    }
+
+    fn selection_for(file: &FileChange, origin: char) -> DiffLineSelection {
+        for (hunk_index, hunk) in file.hunks.iter().enumerate() {
+            if let Some((line_index, _)) = hunk
+                .lines
+                .iter()
+                .enumerate()
+                .find(|(_, line)| line.origin == origin)
+            {
+                return DiffLineSelection {
+                    hunk_index,
+                    line_index,
+                };
+            }
+        }
+        panic!("expected a diff line with origin {origin}");
+    }
+
+    #[test]
+    fn stage_one_added_line_changes_only_the_index() {
+        let test_repo = TestRepo::new();
+        fs::write(test_repo.0.join("tracked.txt"), "first\nsecond\n").unwrap();
+        test_repo.commit_all("base");
+        fs::write(test_repo.0.join("tracked.txt"), "changed\nsecond\n").unwrap();
+        let snapshot = load(test_repo.path()).unwrap();
+        let file = &snapshot.unstaged[0];
+        let selection = selection_for(file, '+');
+
+        let after = apply_lines(
+            test_repo.path(),
+            &file.path_key,
+            &file.snapshot_token,
+            "stage",
+            &[selection],
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(test_repo.0.join("tracked.txt")).unwrap(),
+            "changed\nsecond\n"
+        );
+        assert_eq!(after.staged.len(), 1);
+        let repo = Repository::open(&test_repo.0).unwrap();
+        let index = repo.index().unwrap();
+        let entry = index.get_path(Path::new("tracked.txt"), 0).unwrap();
+        let staged = std::str::from_utf8(repo.find_blob(entry.id).unwrap().content())
+            .unwrap()
+            .to_owned();
+        assert!(staged.contains("first\n"));
+        assert!(staged.contains("changed\n"));
+        assert!(after.unstaged.len() > 0);
+    }
+
+    #[test]
+    fn unstage_one_added_line_changes_only_the_index() {
+        let test_repo = TestRepo::new();
+        fs::write(test_repo.0.join("tracked.txt"), "first\nsecond\n").unwrap();
+        test_repo.commit_all("base");
+        fs::write(test_repo.0.join("tracked.txt"), "changed\nsecond\n").unwrap();
+        let unstaged = load(test_repo.path()).unwrap();
+        let file = &unstaged.unstaged[0];
+        stage_file(test_repo.path(), &file.path_key, &file.snapshot_token).unwrap();
+        let staged = load(test_repo.path()).unwrap();
+        let file = &staged.staged[0];
+        let selection = selection_for(file, '+');
+
+        apply_lines(
+            test_repo.path(),
+            &file.path_key,
+            &file.snapshot_token,
+            "unstage",
+            &[selection],
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(test_repo.0.join("tracked.txt")).unwrap(),
+            "changed\nsecond\n"
+        );
+        let repo = Repository::open(&test_repo.0).unwrap();
+        let index = repo.index().unwrap();
+        let entry = index.get_path(Path::new("tracked.txt"), 0).unwrap();
+        let staged_blob = repo.find_blob(entry.id).unwrap();
+        let staged_content = std::str::from_utf8(staged_blob.content()).unwrap();
+        assert!(!staged_content.contains("changed\n"));
+        assert!(load(test_repo.path()).unwrap().unstaged.len() > 0);
+    }
+
+    #[test]
+    fn discard_one_added_line_preserves_the_remaining_file() {
+        let test_repo = TestRepo::new();
+        fs::write(test_repo.0.join("tracked.txt"), "first\nsecond\n").unwrap();
+        test_repo.commit_all("base");
+        fs::write(test_repo.0.join("tracked.txt"), "changed\nsecond\n").unwrap();
+        let snapshot = load(test_repo.path()).unwrap();
+        let file = &snapshot.unstaged[0];
+        let selection = selection_for(file, '+');
+
+        apply_lines(
+            test_repo.path(),
+            &file.path_key,
+            &file.snapshot_token,
+            "discard",
+            &[selection],
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(test_repo.0.join("tracked.txt")).unwrap(),
+            "second\n"
+        );
+    }
+
+    #[test]
+    fn stage_one_removed_line_only_removes_it_from_index() {
+        let test_repo = TestRepo::new();
+        fs::write(test_repo.0.join("tracked.txt"), "first\nsecond\n").unwrap();
+        test_repo.commit_all("base");
+        fs::write(test_repo.0.join("tracked.txt"), "second\n").unwrap();
+        let snapshot = load(test_repo.path()).unwrap();
+        let file = &snapshot.unstaged[0];
+        let selection = selection_for(file, '-');
+
+        let after = apply_lines(
+            test_repo.path(),
+            &file.path_key,
+            &file.snapshot_token,
+            "stage",
+            &[selection],
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(test_repo.0.join("tracked.txt")).unwrap(),
+            "second\n"
+        );
+        let repo = Repository::open(&test_repo.0).unwrap();
+        let entry = repo
+            .index()
+            .unwrap()
+            .get_path(Path::new("tracked.txt"), 0)
+            .unwrap();
+        let staged_blob = repo.find_blob(entry.id).unwrap();
+        assert_eq!(
+            std::str::from_utf8(staged_blob.content()).unwrap(),
+            "second\n"
+        );
+        assert!(!after.staged.is_empty());
+    }
+
+    #[test]
+    fn unstage_one_removed_line_restores_it_to_index_only() {
+        let test_repo = TestRepo::new();
+        fs::write(test_repo.0.join("tracked.txt"), "first\nsecond\n").unwrap();
+        test_repo.commit_all("base");
+        fs::write(test_repo.0.join("tracked.txt"), "second\n").unwrap();
+        let snapshot = load(test_repo.path()).unwrap();
+        let file = &snapshot.unstaged[0];
+        stage_file(test_repo.path(), &file.path_key, &file.snapshot_token).unwrap();
+        let snapshot = load(test_repo.path()).unwrap();
+        let file = &snapshot.staged[0];
+        let selection = selection_for(file, '-');
+
+        let after = apply_lines(
+            test_repo.path(),
+            &file.path_key,
+            &file.snapshot_token,
+            "unstage",
+            &[selection],
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(test_repo.0.join("tracked.txt")).unwrap(),
+            "second\n"
+        );
+        let repo = Repository::open(&test_repo.0).unwrap();
+        let entry = repo
+            .index()
+            .unwrap()
+            .get_path(Path::new("tracked.txt"), 0)
+            .unwrap();
+        let index_blob = repo.find_blob(entry.id).unwrap();
+        assert_eq!(
+            std::str::from_utf8(index_blob.content()).unwrap(),
+            "first\nsecond\n"
+        );
+        assert!(!after.staged.iter().any(|file| file.path == "tracked.txt"));
+        assert!(!after.unstaged.is_empty());
+    }
+
+    #[test]
+    fn line_discard_rejects_a_stale_diff_without_touching_the_file() {
+        let test_repo = TestRepo::new();
+        fs::write(test_repo.0.join("tracked.txt"), "first\nsecond\n").unwrap();
+        test_repo.commit_all("base");
+        fs::write(test_repo.0.join("tracked.txt"), "changed\nsecond\n").unwrap();
+        let snapshot = load(test_repo.path()).unwrap();
+        let file = &snapshot.unstaged[0];
+        let selection = selection_for(file, '+');
+        fs::write(test_repo.0.join("tracked.txt"), "external edit\n").unwrap();
+
+        assert!(apply_lines(
+            test_repo.path(),
+            &file.path_key,
+            &file.snapshot_token,
+            "discard",
+            &[selection],
+        )
+        .is_err());
+        assert_eq!(
+            fs::read_to_string(test_repo.0.join("tracked.txt")).unwrap(),
+            "external edit\n"
+        );
+    }
+
+    #[test]
+    fn discard_one_removed_line_restores_only_that_line() {
+        let test_repo = TestRepo::new();
+        fs::write(test_repo.0.join("tracked.txt"), "first\nsecond\n").unwrap();
+        test_repo.commit_all("base");
+        fs::write(test_repo.0.join("tracked.txt"), "second\n").unwrap();
+        let snapshot = load(test_repo.path()).unwrap();
+        let file = &snapshot.unstaged[0];
+        let selection = selection_for(file, '-');
+
+        apply_lines(
+            test_repo.path(),
+            &file.path_key,
+            &file.snapshot_token,
+            "discard",
+            &[selection],
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(test_repo.0.join("tracked.txt")).unwrap(),
+            "first\nsecond\n"
+        );
+    }
+
+    #[test]
+    fn stage_line_in_second_hunk_preserves_first_hunk_and_worktree() {
+        let test_repo = TestRepo::new();
+        let original = (1..=24)
+            .map(|line| format!("line {line}\n"))
+            .collect::<String>();
+        fs::write(test_repo.0.join("tracked.txt"), &original).unwrap();
+        test_repo.commit_all("base");
+        let modified = original
+            .replace("line 2\n", "changed 2\n")
+            .replace("line 23\n", "changed 23\n");
+        fs::write(test_repo.0.join("tracked.txt"), &modified).unwrap();
+        let snapshot = load(test_repo.path()).unwrap();
+        let file = &snapshot.unstaged[0];
+        assert!(file.hunks.len() >= 2);
+        let selection = DiffLineSelection {
+            hunk_index: 1,
+            line_index: file.hunks[1]
+                .lines
+                .iter()
+                .position(|line| line.origin == '+')
+                .unwrap(),
+        };
+
+        let after = apply_lines(
+            test_repo.path(),
+            &file.path_key,
+            &file.snapshot_token,
+            "stage",
+            &[selection],
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(test_repo.0.join("tracked.txt")).unwrap(),
+            modified
+        );
+        let repo = Repository::open(&test_repo.0).unwrap();
+        let entry = repo
+            .index()
+            .unwrap()
+            .get_path(Path::new("tracked.txt"), 0)
+            .unwrap();
+        let staged_blob = repo.find_blob(entry.id).unwrap();
+        let staged_content = std::str::from_utf8(staged_blob.content()).unwrap();
+        assert!(staged_content.contains("line 2\n"));
+        assert!(staged_content.contains("changed 23\n"));
+        assert!(!after.staged.is_empty());
+        assert!(!after.unstaged.is_empty());
+    }
+
+    #[test]
+    fn discard_whole_file_restores_index_content_but_keeps_staged_changes() {
+        let test_repo = TestRepo::new();
+        fs::write(test_repo.0.join("tracked.txt"), "base\n").unwrap();
+        test_repo.commit_all("base");
+        fs::write(test_repo.0.join("tracked.txt"), "staged\n").unwrap();
+        let snapshot = load(test_repo.path()).unwrap();
+        let file = &snapshot.unstaged[0];
+        stage_file(test_repo.path(), &file.path_key, &file.snapshot_token).unwrap();
+        fs::write(test_repo.0.join("tracked.txt"), "unstaged\n").unwrap();
+        let snapshot = load(test_repo.path()).unwrap();
+        let file = &snapshot.unstaged[0];
+
+        let after = discard_file(test_repo.path(), &file.path_key, &file.snapshot_token).unwrap();
+        assert!(after.unstaged.is_empty());
+        assert_eq!(after.staged.len(), 1);
+        assert_eq!(
+            fs::read_to_string(test_repo.0.join("tracked.txt")).unwrap(),
+            "staged\n"
+        );
+    }
+
+    #[test]
+    fn discard_worktree_rename_restores_old_path_and_removes_new_path() {
+        let test_repo = TestRepo::new();
+        let original = (1..=12)
+            .map(|line| format!("line {line}\n"))
+            .collect::<String>();
+        fs::write(test_repo.0.join("old.txt"), &original).unwrap();
+        test_repo.commit_all("base");
+        fs::rename(test_repo.0.join("old.txt"), test_repo.0.join("new.txt")).unwrap();
+        let snapshot = load(test_repo.path()).unwrap();
+        let file = snapshot
+            .unstaged
+            .iter()
+            .find(|file| file.path == "new.txt")
+            .unwrap();
+        if file.status == "renamed" {
+            discard_file(test_repo.path(), &file.path_key, &file.snapshot_token).unwrap();
+        } else {
+            assert_eq!(file.status, "added");
+            discard_file(test_repo.path(), &file.path_key, &file.snapshot_token).unwrap();
+            let snapshot = load(test_repo.path()).unwrap();
+            let deleted = snapshot
+                .unstaged
+                .iter()
+                .find(|file| file.path == "old.txt")
+                .unwrap();
+            assert_eq!(deleted.status, "deleted");
+            discard_file(test_repo.path(), &deleted.path_key, &deleted.snapshot_token).unwrap();
+        }
+        assert!(!test_repo.0.join("new.txt").exists());
+        assert_eq!(
+            fs::read_to_string(test_repo.0.join("old.txt")).unwrap(),
+            original
+        );
     }
 }
