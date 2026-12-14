@@ -196,6 +196,10 @@ async function updateHunkStage(hunkIndex: number) {
   }
 }
 
+function supportsPartialChange(file: FileChange) {
+  return !file.binary && !["added", "deleted", "renamed"].includes(file.status);
+}
+
 async function discardFile(file: FileChange) {
   if (!name.value || !window.confirm(`Discard all unstaged changes in ${file.path}? This cannot be undone.`)) return;
   busyFileKey.value = file.path_key;
@@ -455,7 +459,7 @@ async function git_init() {
                       <pre class="hunk-header">{{ hunk.header }}</pre>
                       <button
                         class="file-action"
-                        :disabled="busyFileKey !== null || selectedChange.file.binary"
+                        :disabled="busyFileKey !== null || !supportsPartialChange(selectedChange.file)"
                         @click="updateHunkStage(hunkIndex)"
                       >
                         {{ selectedChange.kind === 'staged' ? 'Unstage hunk' : 'Stage hunk' }}
@@ -463,7 +467,7 @@ async function git_init() {
                       <button
                         v-if="selectedChange.kind === 'unstaged'"
                         class="file-action destructive-action"
-                        :disabled="busyFileKey !== null || selectedChange.file.binary"
+                        :disabled="busyFileKey !== null || !supportsPartialChange(selectedChange.file)"
                         @click="discardHunk(hunkIndex)"
                       >Discard hunk</button>
                     </div>
