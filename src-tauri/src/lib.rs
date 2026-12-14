@@ -4,21 +4,27 @@ use git2::{BranchType, Repository};
 mod core;
 
 mod view_models;
+use crate::view_models::changes::{self, ChangeSnapshot};
 use crate::view_models::commit::Commit as CommitView;
 
-use tokio::sync::Mutex;
 use std::sync::Arc;
 use tauri::State;
-
+use tokio::sync::Mutex;
 
 #[tauri::command]
-fn get_remote_branches(repo_path: String) -> Result<Vec<(String,String)>, String> {
+fn get_remote_branches(repo_path: String) -> Result<Vec<(String, String)>, String> {
     let repo = Repository::open(&repo_path).map_err(|e| e.to_string())?;
-    let mut mapped_branches : Vec<(String,String)> = Vec::new();
+    let mut mapped_branches: Vec<(String, String)> = Vec::new();
 
-    for branch in repo.branches(Some(BranchType::Remote)).map_err(|e| e.to_string())? {
+    for branch in repo
+        .branches(Some(BranchType::Remote))
+        .map_err(|e| e.to_string())?
+    {
         let (branch, _) = branch.map_err(|e| e.to_string())?;
-        if let (Some(branch_name), Some(target)) = (branch.name().map_err(|e| e.to_string())?, branch.get().target()) {
+        if let (Some(branch_name), Some(target)) = (
+            branch.name().map_err(|e| e.to_string())?,
+            branch.get().target(),
+        ) {
             mapped_branches.push((target.to_string(), branch_name.to_owned()));
         }
     }
@@ -27,13 +33,19 @@ fn get_remote_branches(repo_path: String) -> Result<Vec<(String,String)>, String
 }
 
 #[tauri::command]
-fn get_local_branches(repo_path: String) -> Result<Vec<(String,String)>, String> {
+fn get_local_branches(repo_path: String) -> Result<Vec<(String, String)>, String> {
     let repo = Repository::open(&repo_path).map_err(|e| e.to_string())?;
-    let mut mapped_branches : Vec<(String,String)> = Vec::new();
+    let mut mapped_branches: Vec<(String, String)> = Vec::new();
 
-    for branch in repo.branches(Some(BranchType::Local)).map_err(|e| e.to_string())? {
+    for branch in repo
+        .branches(Some(BranchType::Local))
+        .map_err(|e| e.to_string())?
+    {
         let (branch, _) = branch.map_err(|e| e.to_string())?;
-        if let (Some(branch_name), Some(target)) = (branch.name().map_err(|e| e.to_string())?, branch.get().target()) {
+        if let (Some(branch_name), Some(target)) = (
+            branch.name().map_err(|e| e.to_string())?,
+            branch.get().target(),
+        ) {
             mapped_branches.push((target.to_string(), branch_name.to_owned()));
         }
     }
@@ -42,11 +54,19 @@ fn get_local_branches(repo_path: String) -> Result<Vec<(String,String)>, String>
 }
 
 #[tauri::command]
-async fn get_git_log(state: State<'_, Arc<Mutex<git::GitGate>>>, repo_path: String) -> Result<Vec<CommitView>, String> {
+async fn get_git_log(
+    state: State<'_, Arc<Mutex<git::GitGate>>>,
+    repo_path: String,
+) -> Result<Vec<CommitView>, String> {
     let mut git_gate = state.lock().await;
     git_gate.path = repo_path;
     git_gate.refresh()?;
     Ok(git_gate.build_commit_view_models())
+}
+
+#[tauri::command]
+fn get_working_tree_changes(repo_path: String) -> Result<ChangeSnapshot, String> {
+    changes::load(&repo_path)
 }
 
 fn extract_repo_name(url: &str) -> Option<String> {
@@ -56,9 +76,11 @@ fn extract_repo_name(url: &str) -> Option<String> {
     parts.first().map(|s| s.to_string()) // Pobierz ostatni element, jeśli istnieje
 }
 
-
 #[tauri::command]
-async fn git_init(state: State<'_, Arc<Mutex<git::GitGate>>>, repo_path: String) -> Result<(), String> {
+async fn git_init(
+    state: State<'_, Arc<Mutex<git::GitGate>>>,
+    repo_path: String,
+) -> Result<(), String> {
     let mut git_gate = state.lock().await;
     git_gate.path = repo_path;
     git_gate.init()?;
@@ -66,17 +88,30 @@ async fn git_init(state: State<'_, Arc<Mutex<git::GitGate>>>, repo_path: String)
 }
 
 #[tauri::command]
-async fn git_clone(state: State<'_, Arc<Mutex<git::GitGate>>>, repo_path: String, url: String) -> Result<(), String> {
+async fn git_clone(
+    state: State<'_, Arc<Mutex<git::GitGate>>>,
+    repo_path: String,
+    url: String,
+) -> Result<(), String> {
     let mut git_gate = state.lock().await;
-    let repo_name = extract_repo_name(&url).filter(|name| !name.is_empty())
+    let repo_name = extract_repo_name(&url)
+        .filter(|name| !name.is_empty())
         .ok_or_else(|| "Adres repozytorium nie zawiera nazwy katalogu".to_string())?;
-    git_gate.path = std::path::Path::new(&repo_path).join(repo_name).to_string_lossy().into_owned();
+    git_gate.path = std::path::Path::new(&repo_path)
+        .join(repo_name)
+        .to_string_lossy()
+        .into_owned();
     git_gate.url = url;
     git_gate.clone()?;
     git_gate.refresh()
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point, tauri::tauri_plugin_dialog, tauri::tauri_plugin_fs)]
+#[cfg_attr(
+    mobile,
+    tauri::mobile_entry_point,
+    tauri::tauri_plugin_dialog,
+    tauri::tauri_plugin_fs
+)]
 pub fn run() {
     let git_gate = Arc::new(Mutex::new(git::GitGate::new()));
 
@@ -85,8 +120,14 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .manage(git_gate.clone())
-        .invoke_handler(tauri::generate_handler![get_git_log, get_remote_branches, get_local_branches,
-            git_init, git_clone])
+        .invoke_handler(tauri::generate_handler![
+            get_git_log,
+            get_remote_branches,
+            get_local_branches,
+            get_working_tree_changes,
+            git_init,
+            git_clone
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

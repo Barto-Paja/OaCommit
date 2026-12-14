@@ -1,5 +1,5 @@
-use serde::Serialize;
 use crate::core::branch::BranchInfo as CoreBranch;
+use serde::Serialize;
 
 #[derive(Serialize)]
 pub struct Branch {

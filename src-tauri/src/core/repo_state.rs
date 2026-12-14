@@ -1,7 +1,7 @@
-use crate::core::commit::CommitInfo;
 use crate::core::branch::BranchInfo;
+use crate::core::commit::CommitInfo;
 
-pub struct RepositoryState{
+pub struct RepositoryState {
     pub commits: Vec<CommitInfo>,
     pub branches: Vec<BranchInfo>,
     pub current_branch: Option<String>,

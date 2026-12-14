@@ -1,10 +1,9 @@
-use std::path::Path;
-use git2::{BranchType, Oid, Repository};
-use crate::core::repo_state::RepositoryState as CoreRepoState;
-use crate::core::commit::CommitInfo as CoreCommitInfo;
 use crate::core::branch::BranchInfo as CoreBranchInfo;
+use crate::core::commit::CommitInfo as CoreCommitInfo;
+use crate::core::repo_state::RepositoryState as CoreRepoState;
 use crate::view_models::commit::Commit as CommitView;
-
+use git2::{BranchType, Oid, Repository};
+use std::path::Path;
 
 pub struct GitGate {
     pub path: String,
@@ -18,7 +17,7 @@ pub struct GitGate {
 
 impl GitGate {
     pub fn new() -> GitGate {
-        GitGate{
+        GitGate {
             path: String::new(),
             commit: None,
             is_repository: false,
@@ -75,17 +74,27 @@ impl GitGate {
         Ok(commits)
     }
 
-    fn read_branches(repository: &Repository, head_branch_name: Option<&str>) -> Result<Vec<CoreBranchInfo>, String> {
+    fn read_branches(
+        repository: &Repository,
+        head_branch_name: Option<&str>,
+    ) -> Result<Vec<CoreBranchInfo>, String> {
         let mut branches = Vec::new();
-        for branch in repository.branches(Some(BranchType::Local)).map_err(|e| e.to_string())? {
+        for branch in repository
+            .branches(Some(BranchType::Local))
+            .map_err(|e| e.to_string())?
+        {
             let (branch, _) = branch.map_err(|e| e.to_string())?;
             if let Some(name) = branch.name().map_err(|e| e.to_string())? {
                 branches.push(CoreBranchInfo::new_local_head(
-                    name.to_owned(), head_branch_name == Some(name),
+                    name.to_owned(),
+                    head_branch_name == Some(name),
                 ));
             }
         }
-        for branch in repository.branches(Some(BranchType::Remote)).map_err(|e| e.to_string())? {
+        for branch in repository
+            .branches(Some(BranchType::Remote))
+            .map_err(|e| e.to_string())?
+        {
             let (branch, _) = branch.map_err(|e| e.to_string())?;
             if let Some(name) = branch.name().map_err(|e| e.to_string())? {
                 branches.push(CoreBranchInfo::new_remote(name.to_owned()));
@@ -111,10 +120,10 @@ impl GitGate {
 
     pub fn clone(&mut self) -> Result<(), String> {
         let path = Path::new(&self.path);
-        git2::build::RepoBuilder::new().clone(&self.url, path)
+        git2::build::RepoBuilder::new()
+            .clone(&self.url, path)
             .map_err(|error| format!("Nie udało się sklonować repozytorium: {error}"))?;
         self.is_repository = true;
         Ok(())
     }
 }
-
