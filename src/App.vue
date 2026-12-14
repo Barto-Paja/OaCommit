@@ -5,44 +5,57 @@ import { open } from '@tauri-apps/plugin-dialog';
 import "/src/assets/styles.css";
 import CloneRepo from "./CloneRepo.vue";
 
-interface Commit {
+interface CommitView {
   hash: string;
   message: string;
   author: string;
-  date: number;
+  date: string;      // ✔ string
   branches: string[];
   parents: string[];
+  is_head: boolean;
+  icon: string;
 }
 
-const selectedCommit = ref<Commit | null>(null);
+
+const selectedCommit = ref<CommitView | null>(null);
 const name = ref("");
-const commits = ref<Commit[]>([]);
-const local_branches = ref([]);
-const remote_branches = ref([]);
+const commits = ref<CommitView[]>([]);
+const local_branches = ref<[string, string][]>([]);
+const remote_branches = ref<[string, string][]>([]);
 const show_clone_repo_popup = ref(false);
+const loading = ref(false);
+const errorMessage = ref("");
 
-async function get_git_log() {
+async function loadRepository(path: string) {
+  loading.value = true;
+  errorMessage.value = "";
   try {
-    const r = await open({
-      directory: true, // Wybór folderu zamiast pliku
-      multiple: false, // Pozwala wybrać tylko jeden folder
-    });
-
-    if (r) {
-      console.info(r);
-      name.value = r;
-      commits.value = await invoke("get_git_log", { repoPath: r });
-      console.log(name);
-
-      local_branches.value = await invoke("get_local_branches", {repoPath: r});
-      remote_branches.value = await invoke("get_remote_branches", {repoPath: r});
-
-    }
-
+    const [nextCommits, nextLocalBranches, nextRemoteBranches] = await Promise.all([
+      invoke<CommitView[]>("get_git_log", { repoPath: path }),
+      invoke<[string, string][]>("get_local_branches", { repoPath: path }),
+      invoke<[string, string][]>("get_remote_branches", { repoPath: path }),
+    ]);
+    name.value = path;
+    commits.value = nextCommits;
+    local_branches.value = nextLocalBranches;
+    remote_branches.value = nextRemoteBranches;
+    selectedCommit.value = null;
   } catch (error) {
-    console.error("Błąd:", error);
+    errorMessage.value = String(error);
+    commits.value = [];
+    local_branches.value = [];
+    remote_branches.value = [];
+    selectedCommit.value = null;
+  } finally {
+    loading.value = false;
   }
 }
+
+async function get_git_log() {
+  const path = await open({ directory: true, multiple: false });
+  if (path) await loadRepository(path);
+}
+
 
 async function git_init() {
   try {
@@ -52,6 +65,7 @@ async function git_init() {
     });
     if (r) {
       await invoke("git_init", { repoPath: r });
+      await loadRepository(r);
     }
   } catch (e) {
     console.error("Błąd:", e);
@@ -59,10 +73,6 @@ async function git_init() {
 }
 
 
-
-function format_date(timestamp: number) : string {
-  return new Date(timestamp*1000).toLocaleString();
-}
 
 </script>
 
@@ -90,7 +100,9 @@ function format_date(timestamp: number) : string {
       </div>
     </div>
     <div class="content">
-      <div v-if="commits.length === 0" class="empty-message">
+      <div v-if="loading" class="empty-message" role="status">Loading repository…</div>
+      <div v-else-if="errorMessage" class="empty-message" role="alert">{{ errorMessage }}</div>
+      <div v-else-if="commits.length === 0" class="empty-message">
         <div><img class="empty-icon" src="/src/assets/share.gif" alt="Animacja" /><div>Open Repo, Clone Remote or Init New</div></div>
         <div v-if="show_clone_repo_popup===false" class="menu">
           <div>{{ name }}</div>
@@ -115,7 +127,7 @@ function format_date(timestamp: number) : string {
         </div>
         <div class="cell-date-label">
           <div>
-            {{ format_date(commit.date) }} {{ commit.message }}
+            {{ commit.date }} {{ commit.message }}
           </div>
         </div>
         <div class="cell-branches-label">

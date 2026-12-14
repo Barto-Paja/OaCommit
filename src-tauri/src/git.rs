@@ -1,14 +1,8 @@
 use std::path::Path;
-use git2::{Repository, Error, Oid, BranchType, Branch};
-use serde::Serialize;
-use std::collections::HashMap;
-use std::ptr::hash;
-use std::sync::Arc;
+use git2::{BranchType, Oid, Repository};
 use crate::core::repo_state::RepositoryState as CoreRepoState;
 use crate::core::commit::CommitInfo as CoreCommitInfo;
 use crate::core::branch::BranchInfo as CoreBranchInfo;
-use crate::{get_branches};
-use crate::view_models::branch::Branch as BranchView;
 use crate::view_models::commit::Commit as CommitView;
 
 
@@ -34,185 +28,93 @@ impl GitGate {
         }
     }
 
-    pub fn refresh(&mut self) -> bool {
-
-        if !self.get_current_branch(){ return false; }
-        if !self.git_log(){ return false; }
-        if !self.get_branches(){ return false; }
-
-        true
-    }
-    fn git_log(&mut self) -> bool {
-
-        let repository = match self.open_repository() {
-            Some(r) => r,
-            None => return false,
+    pub fn refresh(&mut self) -> Result<(), String> {
+        // Build a fresh snapshot first so a failed refresh cannot leave a mix of
+        // data from two different repositories in the UI.
+        let repository = Repository::open(&self.path).map_err(|e| e.to_string())?;
+        let current_branch = match repository.head() {
+            Ok(head) if head.is_branch() => head.shorthand().map(str::to_owned),
+            Ok(_) => None,
+            Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
+            Err(error) => return Err(error.to_string()),
         };
 
-        let mut revwalk = match repository.revwalk() {
-            Ok(rw) => rw,
-            Err(e) => {
-                self.error_message = Some(format!("{}", e));
-                return false
-            }
-        };
-
-        if let Err(e) = revwalk.push_head() {
-            self.error_message = Some(format!("{}", e));
-            return false;
-        }
-
-        let mut commits = Vec::new();
-
-        for oid in revwalk {
-            let oid = match oid {
-                Ok(oid) => oid,
-                Err(e) => {
-                    self.error_message = Some(format!("{}", e));
-                    return false;
-                }
-            };
-
-            let commit = match repository.find_commit(oid){
-                Ok(commit) => commit,
-                Err(e) => {
-                    self.error_message = Some(format!("{}", e));
-                    return false;
-                }
-            };
-
-            let summary = commit.summary().unwrap_or("No message").to_string();
-            let hash = commit.id().to_string()[0..12].to_string();
-
-            let summary = commit.summary().unwrap_or("No message").to_string();
-            let hash = commit.id().to_string()[0..12].to_string();
-            let author = commit.author().name().unwrap_or("Unknown").to_string();
-            let date = commit.time().seconds();
-
-            let parents = commit
-                .parents()
-                .map(|p| p.id().to_string())
-                .collect::<Vec<_>>();
-
-            let mut commit_vm = CoreCommitInfo {
-                id: hash,
-                timestamp: date,
-                author: author,
-                message: summary,
-            };
-
-            commits.push(commit_vm);
-
-        }
+        let commits = Self::read_commits(&repository)?;
+        let branches = Self::read_branches(&repository, current_branch.as_deref())?;
 
         self.state.commits = commits;
-        return true;
-    }
-
-    fn get_branches(&mut self) -> bool {
-        let repository = match self.open_repository() {
-            Some(r) => r,
-            None => return false,
-        };
-
-        let head_branch_name = match repository.head() {
-            Ok(head) if head.is_branch() => {
-                head.shorthand().map(|s| s.to_string())
-            }
-            _ => None,
-        };
-
-        let mut branches = Vec::new();
-
-        match repository.branches(Some(BranchType::Local)) {
-            Ok(local_branches) => {
-                for branch in local_branches.flatten() {
-                    if let Ok(Some(name)) = branch.0.name() {
-                        let is_head = head_branch_name
-                            .as_deref()
-                            .map(|h| h == name)
-                            .unwrap_or(false);
-
-                        branches.push(CoreBranchInfo::new_local_head(name.to_string(), is_head));
-                    }
-                }
-            }
-            Err(e) => {
-                self.error_message = Some(format!("{}", e));
-                return false;
-            }
-        }
-
-        match repository.branches(Some(BranchType::Remote)) {
-            Ok(remote_branches) => {
-                for branch in remote_branches.flatten() {
-                    if let Ok(Some(name)) = branch.0.name() {
-                        branches.push(CoreBranchInfo::new_remote(name.to_string()))
-                    }
-                }
-            }
-            Err(e) => {
-                self.error_message = Some(format!("{}", e));
-                return false;
-            }
-        }
-
         self.state.branches = branches;
-
-        true
+        self.state.current_branch = current_branch;
+        self.error_message = None;
+        Ok(())
     }
 
-    fn get_current_branch(&mut self) -> bool {
-        let repository = match self.open_repository() {
-            Some(r) => r,
-            None => return false,
-        };
-
-        self.state.current_branch = match repository.head() {
-            Ok(head) if head.is_branch() => {
-                head.shorthand().map(|s| s.to_string())
-            },
-            _ => None,
-        };
-
-        true
+    fn read_commits(repository: &Repository) -> Result<Vec<CoreCommitInfo>, String> {
+        let mut revwalk = repository.revwalk().map_err(|e| e.to_string())?;
+        match revwalk.push_head() {
+            Ok(()) => {}
+            // A newly initialized repository has no commits yet.
+            Err(error) if error.code() == git2::ErrorCode::UnbornBranch => return Ok(Vec::new()),
+            Err(error) => return Err(error.to_string()),
+        }
+        let mut commits = Vec::new();
+        for oid in revwalk {
+            let oid = oid.map_err(|e| e.to_string())?;
+            let commit = repository.find_commit(oid).map_err(|e| e.to_string())?;
+            let summary = commit.summary().unwrap_or("No message").to_string();
+            let hash = commit.id().to_string();
+            let author = commit.author().name().unwrap_or("Unknown").to_string();
+            let date = commit.time().seconds();
+            commits.push(CoreCommitInfo {
+                id: hash,
+                timestamp: date,
+                author,
+                message: summary,
+            });
+        }
+        Ok(commits)
     }
 
-    fn open_repository(&mut self) -> Option<Repository> {
-        match Repository::open(&self.path) {
-            Ok(r) => Some(r),
-            Err(e) => {
-                self.error_message = Some(e.to_string());
-                None
+    fn read_branches(repository: &Repository, head_branch_name: Option<&str>) -> Result<Vec<CoreBranchInfo>, String> {
+        let mut branches = Vec::new();
+        for branch in repository.branches(Some(BranchType::Local)).map_err(|e| e.to_string())? {
+            let (branch, _) = branch.map_err(|e| e.to_string())?;
+            if let Some(name) = branch.name().map_err(|e| e.to_string())? {
+                branches.push(CoreBranchInfo::new_local_head(
+                    name.to_owned(), head_branch_name == Some(name),
+                ));
             }
         }
+        for branch in repository.branches(Some(BranchType::Remote)).map_err(|e| e.to_string())? {
+            let (branch, _) = branch.map_err(|e| e.to_string())?;
+            if let Some(name) = branch.name().map_err(|e| e.to_string())? {
+                branches.push(CoreBranchInfo::new_remote(name.to_owned()));
+            }
+        }
+        Ok(branches)
     }
 
-    pub fn init(&mut self) -> bool {
-       match (Repository::init(self.path.clone())){
-           Ok(r) => {
-               self.is_repository = true;
-               true
-           },
-           Err(error) => {
-               self.error_message = Some(format!("Init repository failed: {}", error));
-               false
-           }
-       }
+    pub fn build_commit_view_models(&self) -> Vec<CommitView> {
+        let mut commit_views = Vec::new();
+        for commit in &self.state.commits {
+            commit_views.push(CommitView::from(commit));
+        }
+        commit_views
     }
 
-    pub fn clone(&mut self) -> bool {
+    pub fn init(&mut self) -> Result<(), String> {
+        Repository::init(&self.path)
+            .map_err(|error| format!("Nie udało się zainicjalizować repozytorium: {error}"))?;
+        self.is_repository = true;
+        Ok(())
+    }
+
+    pub fn clone(&mut self) -> Result<(), String> {
         let path = Path::new(&self.path);
-        match git2::build::RepoBuilder::new().clone(self.url.clone().as_str(), path) {
-            Ok(r) => {
-                self.is_repository = true;
-                true
-            },
-            Err(error) => {
-                self.error_message = Some(format!("Init repository failed: {}", error));
-                false
-            }
-        }
+        git2::build::RepoBuilder::new().clone(&self.url, path)
+            .map_err(|error| format!("Nie udało się sklonować repozytorium: {error}"))?;
+        self.is_repository = true;
+        Ok(())
     }
 }
 
