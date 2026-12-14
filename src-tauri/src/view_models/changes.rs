@@ -1,4 +1,6 @@
-use git2::{Delta, Diff, DiffFormat, DiffOptions, ObjectType, Oid, Repository};
+use git2::{
+    ApplyLocation, ApplyOptions, Delta, Diff, DiffFormat, DiffOptions, ObjectType, Oid, Repository,
+};
 use serde::Serialize;
 use std::path::{Component, PathBuf};
 
@@ -176,6 +178,74 @@ pub fn unstage_file(
         Err(error) => return Err(error.to_string()),
     };
     repo.reset_default(head.as_ref(), paths)
+        .map_err(|error| error.to_string())?;
+    load(repo_path)
+}
+
+pub fn apply_hunks(
+    repo_path: &str,
+    path_key: &str,
+    expected_token: &str,
+    kind: &str,
+    selected_hunks: &[usize],
+) -> Result<ChangeSnapshot, String> {
+    if selected_hunks.is_empty() {
+        return Err("Wybierz co najmniej jeden hunk.".to_string());
+    }
+    let repo = Repository::open(repo_path).map_err(|error| error.to_string())?;
+    let snapshot = load(repo_path)?;
+    let (files, location, reverse) = match kind {
+        "unstaged" => (&snapshot.unstaged, ApplyLocation::Index, false),
+        "staged" => (&snapshot.staged, ApplyLocation::Index, true),
+        _ => return Err("Nieprawidłowy typ zmian.".to_string()),
+    };
+    let file = files
+        .iter()
+        .find(|file| file.path_key == path_key)
+        .ok_or_else(|| {
+            "Zmiana jest nieaktualna. Odśwież repozytorium i spróbuj ponownie.".to_string()
+        })?;
+    ensure_snapshot_current(file, expected_token)?;
+    if file.binary || file.status == "added" || file.status == "deleted" || file.status == "renamed"
+    {
+        return Err("Częściowa operacja nie jest dostępna dla pliku binarnego, nowego, usuniętego ani zmienionej nazwy.".to_string());
+    }
+    if selected_hunks
+        .iter()
+        .any(|index| *index >= file.hunks.len())
+    {
+        return Err("Wybrany hunk jest nieaktualny. Odśwież repozytorium.".to_string());
+    }
+    if snapshot.conflict_keys.iter().any(|key| key == path_key) {
+        return Err("Nie można modyfikować fragmentu pliku będącego w konflikcie.".to_string());
+    }
+
+    let path = path_from_key(path_key)?;
+    let head_tree = match repo.head() {
+        Ok(head) => Some(head.peel_to_tree().map_err(|error| error.to_string())?),
+        Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut options = DiffOptions::new();
+    options.pathspec(&path);
+    if reverse {
+        options.reverse(true);
+    }
+    let diff = if kind == "staged" {
+        repo.diff_tree_to_index(head_tree.as_ref(), None, Some(&mut options))
+    } else {
+        repo.diff_index_to_workdir(None, Some(&mut options))
+    }
+    .map_err(|error| error.to_string())?;
+    let mut hunk_index = 0usize;
+    let selected = selected_hunks.to_vec();
+    let mut apply_options = ApplyOptions::new();
+    apply_options.hunk_callback(move |_| {
+        let include = selected.contains(&hunk_index);
+        hunk_index += 1;
+        include
+    });
+    repo.apply(&diff, location, Some(&mut apply_options))
         .map_err(|error| error.to_string())?;
     load(repo_path)
 }
@@ -458,6 +528,87 @@ mod tests {
         assert_eq!(
             index.get_path(Path::new("tracked.txt"), 0).unwrap().id,
             repo.revparse_single("HEAD:tracked.txt").unwrap().id()
+        );
+    }
+
+    #[test]
+    fn stage_selected_hunk_leaves_other_worktree_hunk_unstaged() {
+        let test_repo = TestRepo::new();
+        let original = (1..=24)
+            .map(|line| format!("line {line}\n"))
+            .collect::<String>();
+        fs::write(test_repo.0.join("tracked.txt"), &original).unwrap();
+        test_repo.commit_all("base");
+        let modified = original
+            .replace("line 2\n", "changed 2\n")
+            .replace("line 23\n", "changed 23\n");
+        fs::write(test_repo.0.join("tracked.txt"), &modified).unwrap();
+
+        let snapshot = load(test_repo.path()).unwrap();
+        let file = &snapshot.unstaged[0];
+        assert!(file.hunks.len() >= 2);
+        let staged = apply_hunks(
+            test_repo.path(),
+            &file.path_key,
+            &file.snapshot_token,
+            "unstaged",
+            &[0],
+        )
+        .unwrap();
+        assert!(!staged.staged.is_empty());
+        assert!(!staged.unstaged.is_empty());
+        assert_eq!(
+            fs::read_to_string(test_repo.0.join("tracked.txt")).unwrap(),
+            modified
+        );
+
+        let repo = Repository::open(&test_repo.0).unwrap();
+        let index = repo.index().unwrap();
+        let entry = index.get_path(Path::new("tracked.txt"), 0).unwrap();
+        let staged_content =
+            String::from_utf8(repo.find_blob(entry.id).unwrap().content().to_vec()).unwrap();
+        assert!(staged_content.contains("changed 2\n"));
+        assert!(!staged_content.contains("changed 23\n"));
+    }
+
+    #[test]
+    fn unstage_selected_hunk_preserves_other_staged_change() {
+        let test_repo = TestRepo::new();
+        let original = (1..=24)
+            .map(|line| format!("line {line}\n"))
+            .collect::<String>();
+        fs::write(test_repo.0.join("tracked.txt"), &original).unwrap();
+        test_repo.commit_all("base");
+        let modified = original
+            .replace("line 2\n", "changed 2\n")
+            .replace("line 23\n", "changed 23\n");
+        fs::write(test_repo.0.join("tracked.txt"), &modified).unwrap();
+        let unstaged = load(test_repo.path()).unwrap();
+        let file = &unstaged.unstaged[0];
+        let staged = stage_file(test_repo.path(), &file.path_key, &file.snapshot_token).unwrap();
+        let file = &staged.staged[0];
+        assert!(file.hunks.len() >= 2);
+
+        let after = apply_hunks(
+            test_repo.path(),
+            &file.path_key,
+            &file.snapshot_token,
+            "staged",
+            &[0],
+        )
+        .unwrap();
+        assert!(!after.staged.is_empty());
+        assert!(!after.unstaged.is_empty());
+        let repo = Repository::open(&test_repo.0).unwrap();
+        let index = repo.index().unwrap();
+        let entry = index.get_path(Path::new("tracked.txt"), 0).unwrap();
+        let staged_content =
+            String::from_utf8(repo.find_blob(entry.id).unwrap().content().to_vec()).unwrap();
+        assert!(!staged_content.contains("changed 2\n"));
+        assert!(staged_content.contains("changed 23\n"));
+        assert_eq!(
+            fs::read_to_string(test_repo.0.join("tracked.txt")).unwrap(),
+            modified
         );
     }
 }

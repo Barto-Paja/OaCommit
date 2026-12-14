@@ -95,6 +95,27 @@ async fn unstage_file(
     .map_err(|error| error.to_string())?
 }
 
+#[tauri::command]
+async fn apply_hunks(
+    repo_path: String,
+    path_key: String,
+    expected_token: String,
+    kind: String,
+    selected_hunks: Vec<usize>,
+) -> Result<ChangeSnapshot, String> {
+    tokio::task::spawn_blocking(move || {
+        changes::apply_hunks(
+            &repo_path,
+            &path_key,
+            &expected_token,
+            &kind,
+            &selected_hunks,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 fn extract_repo_name(url: &str) -> Option<String> {
     let url = url.trim_end_matches(".git"); // Usuń ".git" na końcu, jeśli istnieje
     let parts: Vec<&str> = url.rsplit('/').collect(); // Podziel URL od końca
@@ -153,6 +174,7 @@ pub fn run() {
             get_working_tree_changes,
             stage_file,
             unstage_file,
+            apply_hunks,
             git_init,
             git_clone
         ])

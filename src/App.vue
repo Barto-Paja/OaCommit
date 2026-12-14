@@ -147,6 +147,36 @@ async function updateFileStage(file: FileChange, operation: "stage_file" | "unst
   }
 }
 
+async function updateHunkStage(hunkIndex: number) {
+  if (!name.value || !selectedChange.value) return;
+  const { file, kind } = selectedChange.value;
+  busyFileKey.value = file.path_key;
+  operationError.value = "";
+  try {
+    changes.value = await invoke<ChangeSnapshot>("apply_hunks", {
+      repoPath: name.value,
+      pathKey: file.path_key,
+      expectedToken: file.snapshot_token,
+      kind,
+      selectedHunks: [hunkIndex],
+    });
+    selectedChange.value = null;
+  }
+  catch (error) {
+    operationError.value = String(error);
+    try {
+      changes.value = await invoke<ChangeSnapshot>("get_working_tree_changes", { repoPath: name.value });
+      selectedChange.value = null;
+    }
+    catch (refreshError) {
+      errorMessage.value = String(refreshError);
+    }
+  }
+  finally {
+    busyFileKey.value = null;
+  }
+}
+
 async function get_git_log() {
   const path = await open({
     directory: true,
@@ -340,7 +370,16 @@ async function git_init() {
                   </div>
                   <p v-if="selectedChange.file.binary" class="binary-note">Binary file · text diff unavailable</p>
                   <div v-for="(hunk, hunkIndex) in selectedChange.file.hunks" :key="hunkIndex" class="diff-hunk">
-                    <pre class="hunk-header">{{ hunk.header }}</pre>
+                    <div class="hunk-heading">
+                      <pre class="hunk-header">{{ hunk.header }}</pre>
+                      <button
+                        class="file-action"
+                        :disabled="busyFileKey !== null || selectedChange.file.binary"
+                        @click="updateHunkStage(hunkIndex)"
+                      >
+                        {{ selectedChange.kind === 'staged' ? 'Unstage hunk' : 'Stage hunk' }}
+                      </button>
+                    </div>
                     <div v-for="(line, lineIndex) in hunk.lines" :key="lineIndex" class="diff-line" :class="`diff-${line.origin === '+' ? 'add' : line.origin === '-' ? 'remove' : 'context'}`">
                       <span class="line-number">{{ line.old_lineno ?? line.new_lineno ?? '' }}</span>
                       <span class="line-origin">{{ line.origin }}</span>
@@ -526,6 +565,8 @@ async function git_init() {
 .diff-heading h2 { overflow: hidden; margin: 4px 0 0; color: var(--text-primary); font: 12px ui-monospace, SFMono-Regular, Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; }
 .diff-heading .file-status { min-width: auto; }
 .diff-hunk + .diff-hunk { margin-top: 12px; }
+.hunk-heading { display: flex; align-items: center; gap: 8px; padding-right: 7px; background: var(--surface-hunk); }
+.hunk-heading .hunk-header { flex: 1; min-width: 0; }
 .hunk-header { overflow: hidden; margin: 0; padding: 7px 12px; color: var(--text-secondary); background: var(--surface-hunk); font: 10px ui-monospace, SFMono-Regular, Consolas, monospace; text-overflow: ellipsis; }
 .diff-line { min-width: max-content; display: flex; gap: 10px; padding: 2px 12px; color: var(--text-secondary); font: 11px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; }
 .diff-line code { color: inherit; font: inherit; white-space: pre; }
