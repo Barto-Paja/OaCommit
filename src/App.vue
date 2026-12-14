@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { watch as watchFileSystem, type UnwatchFn } from "@tauri-apps/plugin-fs";
 import "/src/assets/styles.css";
 import CloneRepo from "./CloneRepo.vue";
 
@@ -71,6 +72,8 @@ const local_branches = ref<[string, string][]>([]);
 const remote_branches = ref<[string, string][]>([]);
 const show_clone_repo_popup = ref(false);
 const loading = ref(false);
+const refreshing = ref(false);
+const watchingRepository = ref(false);
 const errorMessage = ref("");
 const operationError = ref("");
 const busyFileKey = ref<string | null>(null);
@@ -83,7 +86,51 @@ const selectedChange = ref<{
   kind: "staged" | "unstaged";
 } | null>(null);
 
+let stopWatchingRepository: UnwatchFn | null = null;
+let repositoryWatchVersion = 0;
+let refreshPending = false;
+
+function stopRepositoryWatch() {
+  repositoryWatchVersion += 1;
+  stopWatchingRepository?.();
+  stopWatchingRepository = null;
+  watchingRepository.value = false;
+}
+
+async function watchRepository(path: string) {
+  const version = repositoryWatchVersion + 1;
+  repositoryWatchVersion = version;
+  try {
+    const stop = await watchFileSystem(
+      path,
+      () => {
+        if (name.value === path) {
+          void refreshRepository();
+        }
+      },
+      { recursive: true, delayMs: 600 },
+    );
+    if (repositoryWatchVersion !== version || name.value !== path) {
+      stop();
+      return;
+    }
+    stopWatchingRepository = stop;
+    watchingRepository.value = true;
+  }
+  catch (error) {
+    watchingRepository.value = false;
+    operationError.value = `Automatic refresh could not start: ${String(error)}`;
+  }
+}
+
+function finishPendingRefresh() {
+  if (!refreshPending || loading.value || refreshing.value || committing.value || busyFileKey.value) return;
+  refreshPending = false;
+  window.setTimeout(() => void refreshRepository(), 0);
+}
+
 async function loadRepository(path: string) {
+  stopRepositoryWatch();
   loading.value = true;
   errorMessage.value = "";
   operationError.value = "";
@@ -102,6 +149,8 @@ async function loadRepository(path: string) {
     changes.value = nextChanges;
     selectedChange.value = null;
     selectedCommit.value = null;
+    selectedLineKeys.value = new Set();
+    await watchRepository(path);
   }
   catch (error) {
     errorMessage.value = String(error);
@@ -114,8 +163,63 @@ async function loadRepository(path: string) {
   }
   finally {
     loading.value = false;
+    finishPendingRefresh();
   }
 }
+
+async function refreshRepository() {
+  if (!name.value) return;
+  if (loading.value || refreshing.value || committing.value || busyFileKey.value) {
+    refreshPending = true;
+    return;
+  }
+
+  const path = name.value;
+  refreshing.value = true;
+  operationError.value = "";
+  try {
+    const [nextCommits, nextLocalBranches, nextRemoteBranches, nextChanges] = await Promise.all([
+      invoke<CommitView[]>("get_git_log", { repoPath: path }),
+      invoke<[string, string][]>("get_local_branches", { repoPath: path }),
+      invoke<[string, string][]>("get_remote_branches", { repoPath: path }),
+      invoke<ChangeSnapshot>("get_working_tree_changes", { repoPath: path }),
+    ]);
+    if (name.value !== path) return;
+
+    const previousSelection = selectedChange.value;
+    const previousCommitHash = selectedCommit.value?.hash;
+    commits.value = nextCommits;
+    local_branches.value = nextLocalBranches;
+    remote_branches.value = nextRemoteBranches;
+    changes.value = nextChanges;
+    selectedCommit.value = nextCommits.find((commit) => commit.hash === previousCommitHash) ?? null;
+
+    if (previousSelection) {
+      const currentFiles = previousSelection.kind === "staged" ? nextChanges.staged : nextChanges.unstaged;
+      const currentFile = currentFiles.find((file) => file.path_key === previousSelection.file.path_key);
+      if (currentFile?.snapshot_token === previousSelection.file.snapshot_token) {
+        selectedChange.value = { file: currentFile, kind: previousSelection.kind };
+      }
+      else {
+        selectedChange.value = null;
+        selectedLineKeys.value = new Set();
+      }
+    }
+  }
+  catch (error) {
+    if (name.value === path) {
+      operationError.value = `Refresh failed: ${String(error)}`;
+    }
+  }
+  finally {
+    refreshing.value = false;
+    finishPendingRefresh();
+  }
+}
+
+onUnmounted(() => {
+  stopRepositoryWatch();
+});
 
 async function createCommit() {
   if (!name.value || !commitMessage.value.trim() || !changes.value.staged.length || committing.value) return;
@@ -439,7 +543,15 @@ async function git_init() {
                 <span class="eyebrow">WORKING TREE</span>
                 <h1>Changes</h1>
               </div>
-              <span class="change-total">{{ changes.staged.length + changes.unstaged.length }} files</span>
+              <div class="panel-heading-actions">
+                <span class="change-total">{{ changes.staged.length + changes.unstaged.length }} files</span>
+                <span class="watch-status" :class="{ 'watch-status-active': watchingRepository }">
+                  {{ watchingRepository ? 'Auto refresh on' : 'Manual refresh' }}
+                </span>
+                <button class="refresh-button" :disabled="refreshing || loading" @click="refreshRepository">
+                  {{ refreshing ? 'Refreshing…' : 'Refresh' }}
+                </button>
+              </div>
             </div>
 
             <div class="change-columns">
@@ -714,7 +826,13 @@ async function git_init() {
 .changes-panel { overflow: hidden; }
 .panel-heading { display: flex; align-items: end; justify-content: space-between; gap: 16px; padding: 16px 18px 13px; border-bottom: 1px solid var(--border-subtle); }
 .panel-heading h1, .panel-heading h2 { margin: 4px 0 0; color: var(--text-primary); font-size: 17px; font-weight: 650; }
+.panel-heading-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .change-total { padding: 4px 7px; border-radius: 999px; color: var(--git-badge-text); background: var(--git-badge); font: 11px ui-monospace, SFMono-Regular, Consolas, monospace; }
+.watch-status { color: var(--text-muted); font-size: 10px; }
+.watch-status-active { color: var(--git-success); }
+.refresh-button { padding: 5px 9px; border: 1px solid var(--border-subtle); border-radius: 5px; color: var(--text-secondary); background: var(--surface-raised); font-size: 11px; cursor: pointer; }
+.refresh-button:hover:not(:disabled) { border-color: var(--accent-primary); color: var(--text-primary); }
+.refresh-button:disabled { opacity: 0.6; cursor: wait; }
 .change-columns { min-height: 270px; display: grid; grid-template-columns: minmax(210px, 0.8fr) minmax(0, 1.7fr); }
 .commit-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px 12px; align-items: end; padding: 12px 15px; border-top: 1px solid var(--border-subtle); }
 .commit-form label { grid-column: 1 / -1; color: var(--text-secondary); font-size: 11px; }
