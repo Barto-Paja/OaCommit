@@ -335,6 +335,46 @@ pub fn discard_hunks(
     load(repo_path)
 }
 
+pub fn create_commit(repo_path: &str, message: &str) -> Result<(), String> {
+    let message = message.trim();
+    if message.is_empty() {
+        return Err("Wpisz opis commita.".to_string());
+    }
+    let repo = Repository::open(repo_path).map_err(|error| error.to_string())?;
+    let mut index = repo.index().map_err(|error| error.to_string())?;
+    if index.has_conflicts() {
+        return Err(
+            "Nie można utworzyć commita, dopóki repozytorium zawiera konflikty.".to_string(),
+        );
+    }
+    let tree_id = index.write_tree().map_err(|error| error.to_string())?;
+    let parent = match repo.head() {
+        Ok(head) => Some(head.peel_to_commit().map_err(|error| error.to_string())?),
+        Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    if parent
+        .as_ref()
+        .is_some_and(|parent| parent.tree_id() == tree_id)
+        || (parent.is_none() && index.is_empty())
+    {
+        return Err("Nie ma zmian staged do zatwierdzenia.".to_string());
+    }
+    let tree = repo.find_tree(tree_id).map_err(|error| error.to_string())?;
+    let signature = repo.signature().map_err(|error| error.to_string())?;
+    let parents = parent.iter().collect::<Vec<_>>();
+    repo.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        message,
+        &tree,
+        &parents,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 fn ensure_snapshot_current(file: &FileChange, expected_token: &str) -> Result<(), String> {
     if file.snapshot_token == expected_token {
         Ok(())
@@ -718,5 +758,40 @@ mod tests {
         let content = fs::read_to_string(test_repo.0.join("tracked.txt")).unwrap();
         assert!(content.contains("line 2\n"));
         assert!(content.contains("changed 23\n"));
+    }
+
+    #[test]
+    fn create_commit_uses_index_and_preserves_later_worktree_edits() {
+        let test_repo = TestRepo::new();
+        fs::write(test_repo.0.join("tracked.txt"), "base\n").unwrap();
+        test_repo.commit_all("base");
+        fs::write(test_repo.0.join("tracked.txt"), "staged\n").unwrap();
+        let snapshot = load(test_repo.path()).unwrap();
+        let file = &snapshot.unstaged[0];
+        stage_file(test_repo.path(), &file.path_key, &file.snapshot_token).unwrap();
+        fs::write(test_repo.0.join("tracked.txt"), "later edit\n").unwrap();
+
+        create_commit(test_repo.path(), "save staged work").unwrap();
+        let repo = Repository::open(&test_repo.0).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(head.summary(), Some("save staged work"));
+        let committed_blob = repo
+            .find_blob(
+                head.tree()
+                    .unwrap()
+                    .get_path(Path::new("tracked.txt"))
+                    .unwrap()
+                    .id(),
+            )
+            .unwrap();
+        assert_eq!(
+            std::str::from_utf8(committed_blob.content()).unwrap(),
+            "staged\n"
+        );
+        assert_eq!(
+            fs::read_to_string(test_repo.0.join("tracked.txt")).unwrap(),
+            "later edit\n"
+        );
+        assert_eq!(load(test_repo.path()).unwrap().unstaged.len(), 1);
     }
 }

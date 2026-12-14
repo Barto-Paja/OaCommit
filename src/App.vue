@@ -74,6 +74,8 @@ const loading = ref(false);
 const errorMessage = ref("");
 const operationError = ref("");
 const busyFileKey = ref<string | null>(null);
+const commitMessage = ref("");
+const committing = ref(false);
 const changes = ref<ChangeSnapshot>({ staged: [], unstaged: [], conflicts: [], conflict_keys: [] });
 const selectedChange = ref<{
   file: FileChange;
@@ -111,6 +113,23 @@ async function loadRepository(path: string) {
   }
   finally {
     loading.value = false;
+  }
+}
+
+async function createCommit() {
+  if (!name.value || !commitMessage.value.trim() || !changes.value.staged.length || committing.value) return;
+  committing.value = true;
+  operationError.value = "";
+  try {
+    await invoke("create_commit", { repoPath: name.value, message: commitMessage.value });
+    commitMessage.value = "";
+    await loadRepository(name.value);
+  }
+  catch (error) {
+    operationError.value = String(error);
+  }
+  finally {
+    committing.value = false;
   }
 }
 
@@ -463,6 +482,22 @@ async function git_init() {
                 </div>
               </div>
             </div>
+            <form class="commit-form" @submit.prevent="createCommit">
+              <label for="commit-message">Commit message</label>
+              <textarea
+                id="commit-message"
+                v-model="commitMessage"
+                rows="2"
+                placeholder="Describe the staged changes"
+              />
+              <button
+                class="action-button action-primary"
+                type="submit"
+                :disabled="committing || !changes.staged.length || !commitMessage.trim() || changes.conflicts.length > 0"
+              >
+                {{ committing ? 'Creating commit…' : `Commit ${changes.staged.length} staged file${changes.staged.length === 1 ? '' : 's'}` }}
+              </button>
+            </form>
           </section>
 
           <section class="content-panel history-panel" aria-label="Commit history">
@@ -605,6 +640,10 @@ async function git_init() {
 .panel-heading h1, .panel-heading h2 { margin: 4px 0 0; color: var(--text-primary); font-size: 17px; font-weight: 650; }
 .change-total { padding: 4px 7px; border-radius: 999px; color: var(--git-badge-text); background: var(--git-badge); font: 11px ui-monospace, SFMono-Regular, Consolas, monospace; }
 .change-columns { min-height: 270px; display: grid; grid-template-columns: minmax(210px, 0.8fr) minmax(0, 1.7fr); }
+.commit-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px 12px; align-items: end; padding: 12px 15px; border-top: 1px solid var(--border-subtle); }
+.commit-form label { grid-column: 1 / -1; color: var(--text-secondary); font-size: 11px; }
+.commit-form textarea { min-width: 0; resize: vertical; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: 6px; color: var(--text-primary); background: var(--surface-raised); font-size: 12px; }
+.commit-form .action-button { white-space: nowrap; }
 .change-list { min-width: 0; padding: 12px 10px; border-right: 1px solid var(--border-subtle); }
 .change-section-heading { margin: 3px 4px 7px; padding: 0 4px; text-transform: none; letter-spacing: 0; font-size: 12px; }
 .unstaged-heading { margin-top: 19px; }
