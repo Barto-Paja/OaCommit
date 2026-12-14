@@ -62,7 +62,7 @@ pub fn load(repo_path: &str) -> Result<ChangeSnapshot, String> {
     let repo = Repository::open(repo_path).map_err(|error| error.to_string())?;
     let head_tree = match repo.head() {
         Ok(head) => Some(head.peel_to_tree().map_err(|error| error.to_string())?),
-        Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
+        Err(error) if crate::git::is_unborn_head(&repo, &error) => None,
         Err(error) => return Err(error.to_string()),
     };
 
@@ -192,7 +192,7 @@ pub fn unstage_file(
             head.peel(ObjectType::Commit)
                 .map_err(|error| error.to_string())?,
         ),
-        Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
+        Err(error) if crate::git::is_unborn_head(&repo, &error) => None,
         Err(error) => return Err(error.to_string()),
     };
     repo.reset_default(head.as_ref(), paths)
@@ -245,7 +245,7 @@ pub fn apply_hunks(
     let path = path_from_key(path_key)?;
     let head_tree = match repo.head() {
         Ok(head) => Some(head.peel_to_tree().map_err(|error| error.to_string())?),
-        Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
+        Err(error) if crate::git::is_unborn_head(&repo, &error) => None,
         Err(error) => return Err(error.to_string()),
     };
     let diff = if kind == "staged" {
@@ -427,7 +427,7 @@ pub fn create_commit(repo_path: &str, message: &str) -> Result<(), String> {
     let tree_id = index.write_tree().map_err(|error| error.to_string())?;
     let parent = match repo.head() {
         Ok(head) => Some(head.peel_to_commit().map_err(|error| error.to_string())?),
-        Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
+        Err(error) if crate::git::is_unborn_head(&repo, &error) => None,
         Err(error) => return Err(error.to_string()),
     };
     if parent
@@ -494,7 +494,7 @@ pub fn apply_lines(
     let head_tree = if operation == "unstage" {
         match repo.head() {
             Ok(head) => Some(head.peel_to_tree().map_err(|error| error.to_string())?),
-            Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
+            Err(error) if crate::git::is_unborn_head(&repo, &error) => None,
             Err(error) => return Err(error.to_string()),
         }
     } else {
@@ -1113,6 +1113,29 @@ mod tests {
             "later edit\n"
         );
         assert_eq!(load(test_repo.path()).unwrap().unstaged.len(), 1);
+    }
+
+    #[test]
+    fn first_commit_in_a_new_repository_creates_the_unborn_head() {
+        let test_repo = TestRepo::new();
+        fs::write(test_repo.0.join("README.md"), "first file\n").unwrap();
+        let snapshot = load(test_repo.path()).unwrap();
+        let file = &snapshot.unstaged[0];
+        stage_file(test_repo.path(), &file.path_key, &file.snapshot_token).unwrap();
+
+        create_commit(test_repo.path(), "initial commit").unwrap();
+        let repo = Repository::open(&test_repo.0).unwrap();
+        assert_eq!(
+            repo.head().unwrap().peel_to_commit().unwrap().summary(),
+            Some("initial commit")
+        );
+        let mut gate = crate::git::GitGate::new();
+        gate.path = test_repo.path().to_owned();
+        gate.refresh().unwrap();
+        assert_eq!(gate.state.commits.len(), 1);
+        let snapshot = load(test_repo.path()).unwrap();
+        assert!(snapshot.staged.is_empty());
+        assert!(snapshot.unstaged.is_empty());
     }
 
     fn selection_for(file: &FileChange, origin: char) -> DiffLineSelection {
