@@ -177,6 +177,63 @@ async function updateHunkStage(hunkIndex: number) {
   }
 }
 
+async function discardFile(file: FileChange) {
+  if (!name.value || !window.confirm(`Discard all unstaged changes in ${file.path}? This cannot be undone.`)) return;
+  busyFileKey.value = file.path_key;
+  operationError.value = "";
+  try {
+    changes.value = await invoke<ChangeSnapshot>("discard_file", {
+      repoPath: name.value,
+      pathKey: file.path_key,
+      expectedToken: file.snapshot_token,
+    });
+    selectedChange.value = null;
+  }
+  catch (error) {
+    operationError.value = String(error);
+    try {
+      changes.value = await invoke<ChangeSnapshot>("get_working_tree_changes", { repoPath: name.value });
+      selectedChange.value = null;
+    }
+    catch (refreshError) {
+      errorMessage.value = String(refreshError);
+    }
+  }
+  finally {
+    busyFileKey.value = null;
+  }
+}
+
+async function discardHunk(hunkIndex: number) {
+  if (!name.value || !selectedChange.value || selectedChange.value.kind !== "unstaged") return;
+  const { file } = selectedChange.value;
+  if (!window.confirm(`Discard this hunk in ${file.path}? This cannot be undone.`)) return;
+  busyFileKey.value = file.path_key;
+  operationError.value = "";
+  try {
+    changes.value = await invoke<ChangeSnapshot>("discard_hunks", {
+      repoPath: name.value,
+      pathKey: file.path_key,
+      expectedToken: file.snapshot_token,
+      selectedHunks: [hunkIndex],
+    });
+    selectedChange.value = null;
+  }
+  catch (error) {
+    operationError.value = String(error);
+    try {
+      changes.value = await invoke<ChangeSnapshot>("get_working_tree_changes", { repoPath: name.value });
+      selectedChange.value = null;
+    }
+    catch (refreshError) {
+      errorMessage.value = String(refreshError);
+    }
+  }
+  finally {
+    busyFileKey.value = null;
+  }
+}
+
 async function get_git_log() {
   const path = await open({
     directory: true,
@@ -350,6 +407,11 @@ async function git_init() {
                   >
                     {{ busyFileKey === file.path_key ? '…' : 'Stage' }}
                   </button>
+                  <button
+                    class="file-action destructive-action"
+                    :disabled="busyFileKey !== null"
+                    @click.stop="discardFile(file)"
+                  >Discard</button>
                 </div>
                 <div v-if="!changes.unstaged.length" class="list-empty">Nothing unstaged</div>
 
@@ -379,6 +441,12 @@ async function git_init() {
                       >
                         {{ selectedChange.kind === 'staged' ? 'Unstage hunk' : 'Stage hunk' }}
                       </button>
+                      <button
+                        v-if="selectedChange.kind === 'unstaged'"
+                        class="file-action destructive-action"
+                        :disabled="busyFileKey !== null || selectedChange.file.binary"
+                        @click="discardHunk(hunkIndex)"
+                      >Discard hunk</button>
                     </div>
                     <div v-for="(line, lineIndex) in hunk.lines" :key="lineIndex" class="diff-line" :class="`diff-${line.origin === '+' ? 'add' : line.origin === '-' ? 'remove' : 'context'}`">
                       <span class="line-number">{{ line.old_lineno ?? line.new_lineno ?? '' }}</span>
@@ -548,6 +616,8 @@ async function git_init() {
 .change-file:hover, .change-file.selected { border-color: var(--border-subtle); color: var(--text-primary); background: var(--surface-hover); }
 .file-action { flex: none; padding: 5px 7px; border: 1px solid var(--border-subtle); border-radius: 5px; color: var(--accent-primary); background: var(--surface-raised); font-size: 10px; cursor: pointer; }
 .file-action:hover:not(:disabled) { border-color: var(--accent-primary); background: var(--surface-hover); }
+.destructive-action { color: var(--git-error); }
+.destructive-action:hover:not(:disabled) { border-color: var(--git-error); }
 .file-action:disabled { opacity: 0.55; cursor: wait; }
 .file-status { min-width: 24px; flex: none; color: var(--git-success); font: 700 10px ui-monospace, SFMono-Regular, Consolas, monospace; text-transform: uppercase; }
 .status-added { color: var(--git-success); }

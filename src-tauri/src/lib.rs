@@ -116,6 +116,33 @@ async fn apply_hunks(
     .map_err(|error| error.to_string())?
 }
 
+#[tauri::command]
+async fn discard_file(
+    repo_path: String,
+    path_key: String,
+    expected_token: String,
+) -> Result<ChangeSnapshot, String> {
+    tokio::task::spawn_blocking(move || {
+        changes::discard_file(&repo_path, &path_key, &expected_token)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn discard_hunks(
+    repo_path: String,
+    path_key: String,
+    expected_token: String,
+    selected_hunks: Vec<usize>,
+) -> Result<ChangeSnapshot, String> {
+    tokio::task::spawn_blocking(move || {
+        changes::discard_hunks(&repo_path, &path_key, &expected_token, &selected_hunks)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 fn extract_repo_name(url: &str) -> Option<String> {
     let url = url.trim_end_matches(".git"); // Usuń ".git" na końcu, jeśli istnieje
     let parts: Vec<&str> = url.rsplit('/').collect(); // Podziel URL od końca
@@ -175,6 +202,8 @@ pub fn run() {
             stage_file,
             unstage_file,
             apply_hunks,
+            discard_file,
+            discard_hunks,
             git_init,
             git_clone
         ])

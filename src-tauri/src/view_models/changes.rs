@@ -250,6 +250,91 @@ pub fn apply_hunks(
     load(repo_path)
 }
 
+pub fn discard_file(
+    repo_path: &str,
+    path_key: &str,
+    expected_token: &str,
+) -> Result<ChangeSnapshot, String> {
+    let repo = Repository::open(repo_path).map_err(|error| error.to_string())?;
+    let snapshot = load(repo_path)?;
+    let file = snapshot
+        .unstaged
+        .iter()
+        .find(|file| file.path_key == path_key)
+        .ok_or_else(|| {
+            "Zmiana jest nieaktualna. Odśwież repozytorium i spróbuj ponownie.".to_string()
+        })?;
+    ensure_snapshot_current(file, expected_token)?;
+    if snapshot.conflict_keys.iter().any(|key| key == path_key) {
+        return Err("Nie można odrzucić zmian pliku będącego w konflikcie.".to_string());
+    }
+    let path = path_from_key(path_key)?;
+    if file.status == "added" {
+        let absolute = repo
+            .workdir()
+            .ok_or_else(|| "Repozytorium nie ma working tree".to_string())?
+            .join(&path);
+        std::fs::remove_file(absolute).map_err(|error| error.to_string())?;
+    } else {
+        let mut checkout = git2::build::CheckoutBuilder::new();
+        checkout.force().path(&path);
+        repo.checkout_index(None, Some(&mut checkout))
+            .map_err(|error| error.to_string())?;
+    }
+    load(repo_path)
+}
+
+pub fn discard_hunks(
+    repo_path: &str,
+    path_key: &str,
+    expected_token: &str,
+    selected_hunks: &[usize],
+) -> Result<ChangeSnapshot, String> {
+    if selected_hunks.is_empty() {
+        return Err("Wybierz co najmniej jeden hunk.".to_string());
+    }
+    let repo = Repository::open(repo_path).map_err(|error| error.to_string())?;
+    let snapshot = load(repo_path)?;
+    let file = snapshot
+        .unstaged
+        .iter()
+        .find(|file| file.path_key == path_key)
+        .ok_or_else(|| {
+            "Zmiana jest nieaktualna. Odśwież repozytorium i spróbuj ponownie.".to_string()
+        })?;
+    ensure_snapshot_current(file, expected_token)?;
+    if file.binary || file.status == "added" || file.status == "deleted" || file.status == "renamed"
+    {
+        return Err("Częściowe odrzucanie nie jest dostępne dla pliku binarnego, nowego, usuniętego ani zmienionej nazwy.".to_string());
+    }
+    if selected_hunks
+        .iter()
+        .any(|index| *index >= file.hunks.len())
+    {
+        return Err("Wybrany hunk jest nieaktualny. Odśwież repozytorium.".to_string());
+    }
+    if snapshot.conflict_keys.iter().any(|key| key == path_key) {
+        return Err("Nie można odrzucić hunku pliku będącego w konflikcie.".to_string());
+    }
+    let path = path_from_key(path_key)?;
+    let mut options = DiffOptions::new();
+    options.pathspec(&path).reverse(true);
+    let diff = repo
+        .diff_index_to_workdir(None, Some(&mut options))
+        .map_err(|error| error.to_string())?;
+    let mut hunk_index = 0usize;
+    let selected = selected_hunks.to_vec();
+    let mut apply_options = ApplyOptions::new();
+    apply_options.hunk_callback(move |_| {
+        let include = selected.contains(&hunk_index);
+        hunk_index += 1;
+        include
+    });
+    repo.apply(&diff, ApplyLocation::WorkDir, Some(&mut apply_options))
+        .map_err(|error| error.to_string())?;
+    load(repo_path)
+}
+
 fn ensure_snapshot_current(file: &FileChange, expected_token: &str) -> Result<(), String> {
     if file.snapshot_token == expected_token {
         Ok(())
@@ -610,5 +695,28 @@ mod tests {
             fs::read_to_string(test_repo.0.join("tracked.txt")).unwrap(),
             modified
         );
+    }
+
+    #[test]
+    fn discard_selected_hunk_preserves_unselected_worktree_hunk() {
+        let test_repo = TestRepo::new();
+        let original = (1..=24)
+            .map(|line| format!("line {line}\n"))
+            .collect::<String>();
+        fs::write(test_repo.0.join("tracked.txt"), &original).unwrap();
+        test_repo.commit_all("base");
+        let modified = original
+            .replace("line 2\n", "changed 2\n")
+            .replace("line 23\n", "changed 23\n");
+        fs::write(test_repo.0.join("tracked.txt"), &modified).unwrap();
+        let snapshot = load(test_repo.path()).unwrap();
+        let file = &snapshot.unstaged[0];
+
+        let after =
+            discard_hunks(test_repo.path(), &file.path_key, &file.snapshot_token, &[0]).unwrap();
+        assert_eq!(after.unstaged.len(), 1);
+        let content = fs::read_to_string(test_repo.0.join("tracked.txt")).unwrap();
+        assert!(content.contains("line 2\n"));
+        assert!(content.contains("changed 23\n"));
     }
 }
