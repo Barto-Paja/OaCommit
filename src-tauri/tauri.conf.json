@@ -24,6 +24,12 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "linux": {
+      "rpm": {
+        "depends": ["openssl3-libs"],
+        "release": "3"
+      }
+    },
     "category": "DeveloperTool",
     "shortDescription": "A focused desktop client for reviewing Git changes and creating commits.",
     "longDescription": "OaCommit helps you review repository history and working tree changes, stage selected work, and create commits.",
