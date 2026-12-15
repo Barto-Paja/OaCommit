@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onUnmounted, ref, watch } from "vue";
+import { onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { watch as watchFileSystem, type UnwatchFn } from "@tauri-apps/plugin-fs";
@@ -74,6 +74,8 @@ const show_clone_repo_popup = ref(false);
 const loading = ref(false);
 const refreshing = ref(false);
 const watchingRepository = ref(false);
+const watcherError = ref("");
+const windowFocused = ref(document.hasFocus() && document.visibilityState === "visible");
 const errorMessage = ref("");
 const operationError = ref("");
 const busyFileKey = ref<string | null>(null);
@@ -89,22 +91,71 @@ const selectedChange = ref<{
 let stopWatchingRepository: UnwatchFn | null = null;
 let repositoryWatchVersion = 0;
 let refreshPending = false;
+let refreshInterval: number | null = null;
 
-function stopRepositoryWatch() {
+function stopRefreshPolling() {
+  if (refreshInterval !== null) {
+    window.clearInterval(refreshInterval);
+    refreshInterval = null;
+  }
+}
+
+function updateRefreshPolling(refreshOnStart = false) {
+  windowFocused.value = document.hasFocus() && document.visibilityState === "visible";
+  if (!name.value || !windowFocused.value) {
+    stopRefreshPolling();
+    return;
+  }
+
+  if (refreshInterval === null) {
+    refreshInterval = window.setInterval(() => {
+      void refreshRepository();
+    }, 5000);
+    if (refreshOnStart) {
+      void refreshRepository();
+    }
+  }
+}
+
+function handleWindowFocusChange() {
+  const wasFocused = windowFocused.value;
+  updateRefreshPolling(!wasFocused);
+  if (!windowFocused.value) {
+    stopFileSystemWatch();
+  }
+  else if (!wasFocused && name.value) {
+    void startFileSystemWatch(name.value);
+  }
+}
+
+onMounted(() => {
+  window.addEventListener("focus", handleWindowFocusChange);
+  window.addEventListener("blur", handleWindowFocusChange);
+  document.addEventListener("visibilitychange", handleWindowFocusChange);
+  updateRefreshPolling();
+});
+
+function stopFileSystemWatch() {
   repositoryWatchVersion += 1;
   stopWatchingRepository?.();
   stopWatchingRepository = null;
-  watchingRepository.value = false;
 }
 
-async function watchRepository(path: string) {
-  const version = repositoryWatchVersion + 1;
+function stopRepositoryWatch() {
+  stopFileSystemWatch();
+  stopRefreshPolling();
+  watchingRepository.value = false;
+  watcherError.value = "";
+}
+
+async function startFileSystemWatch(path: string) {
+  const version = ++repositoryWatchVersion;
   repositoryWatchVersion = version;
   try {
     const stop = await watchFileSystem(
       path,
       () => {
-        if (name.value === path) {
+        if (windowFocused.value && name.value === path) {
           void refreshRepository();
         }
       },
@@ -115,11 +166,18 @@ async function watchRepository(path: string) {
       return;
     }
     stopWatchingRepository = stop;
-    watchingRepository.value = true;
+    watcherError.value = "";
   }
   catch (error) {
-    watchingRepository.value = false;
-    operationError.value = `Automatic refresh could not start: ${String(error)}`;
+    watcherError.value = String(error);
+  }
+}
+
+async function watchRepository(path: string) {
+  watchingRepository.value = true;
+  updateRefreshPolling();
+  if (windowFocused.value) {
+    await startFileSystemWatch(path);
   }
 }
 
@@ -128,6 +186,8 @@ function finishPendingRefresh() {
   refreshPending = false;
   window.setTimeout(() => void refreshRepository(), 0);
 }
+
+watch([loading, refreshing, committing, busyFileKey], finishPendingRefresh);
 
 async function loadRepository(path: string) {
   stopRepositoryWatch();
@@ -218,6 +278,9 @@ async function refreshRepository() {
 }
 
 onUnmounted(() => {
+  window.removeEventListener("focus", handleWindowFocusChange);
+  window.removeEventListener("blur", handleWindowFocusChange);
+  document.removeEventListener("visibilitychange", handleWindowFocusChange);
   stopRepositoryWatch();
 });
 
@@ -545,8 +608,12 @@ async function git_init() {
               </div>
               <div class="panel-heading-actions">
                 <span class="change-total">{{ changes.staged.length + changes.unstaged.length }} files</span>
-                <span class="watch-status" :class="{ 'watch-status-active': watchingRepository }">
-                  {{ watchingRepository ? 'Auto refresh on' : 'Manual refresh' }}
+                <span
+                  class="watch-status"
+                  :class="{ 'watch-status-active': watchingRepository }"
+                  :title="watcherError ? `Filesystem notifications unavailable; focused-window polling remains active: ${watcherError}` : 'Auto refresh runs while this window is visible and focused.'"
+                >
+                  {{ !watchingRepository ? 'Manual refresh' : !windowFocused ? 'Auto refresh paused in background' : watcherError ? 'Auto refresh · polling' : 'Auto refresh · 5s when focused' }}
                 </span>
                 <button class="refresh-button" :disabled="refreshing || loading" @click="refreshRepository">
                   {{ refreshing ? 'Refreshing…' : 'Refresh' }}
