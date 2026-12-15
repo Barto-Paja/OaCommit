@@ -1,5 +1,6 @@
 use git2::{
-    ApplyLocation, ApplyOptions, Delta, Diff, DiffFormat, DiffOptions, ObjectType, Oid, Repository,
+    ApplyLocation, ApplyOptions, Delta, Diff, DiffFormat, DiffOptions, ErrorClass, ErrorCode,
+    ObjectType, Oid, Repository,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Component, PathBuf};
@@ -438,7 +439,14 @@ pub fn create_commit(repo_path: &str, message: &str) -> Result<(), String> {
         return Err("Nie ma zmian staged do zatwierdzenia.".to_string());
     }
     let tree = repo.find_tree(tree_id).map_err(|error| error.to_string())?;
-    let signature = repo.signature().map_err(|error| error.to_string())?;
+    let signature = repo.signature().map_err(|error| {
+        if error.class() == ErrorClass::Config && error.code() == ErrorCode::NotFound {
+            "Git author identity is not configured. In this repository, run: git config user.name \"Your Name\" && git config user.email \"you@example.com\". Then retry the commit.".to_string()
+        }
+        else {
+            error.to_string()
+        }
+    })?;
     let parents = parent.iter().collect::<Vec<_>>();
     repo.commit(
         Some("HEAD"),
