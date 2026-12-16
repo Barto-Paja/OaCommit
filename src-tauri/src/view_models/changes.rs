@@ -441,7 +441,7 @@ pub fn create_commit(repo_path: &str, message: &str) -> Result<(), String> {
     let tree = repo.find_tree(tree_id).map_err(|error| error.to_string())?;
     let signature = repo.signature().map_err(|error| {
         if error.class() == ErrorClass::Config && error.code() == ErrorCode::NotFound {
-            "Git author identity is not configured. In this repository, run: git config user.name \"Your Name\" && git config user.email \"you@example.com\". Then retry the commit.".to_string()
+            "Git author identity is not configured. Open Git settings and save a user name and email before retrying the commit.".to_string()
         }
         else {
             error.to_string()

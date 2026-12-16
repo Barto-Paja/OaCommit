@@ -27,7 +27,7 @@
     "linux": {
       "rpm": {
         "depends": ["openssl3-libs"],
-        "release": "3"
+        "release": "7"
       }
     },
     "category": "DeveloperTool",

@@ -21,18 +21,24 @@ async function git_clone() {
   }
   catch (error) {
     console.error("Błąd:", error);
-    message_error.value = typeof error === "string" ? error : JSON.stringify(error);
+    message_error.value = String(error);
     show_message_error.value = true;
   }
 }
 
 async function selectFolder() {
-  const selected = await open({
-    directory: true,
-  });
+  try {
+    const selected = await open({
+      directory: true,
+    });
 
-  if (selected) {
-    destination.value = selected;
+    if (selected) {
+      destination.value = selected;
+    }
+  }
+  catch (error) {
+    message_error.value = String(error);
+    show_message_error.value = true;
   }
 }
 </script>
@@ -62,9 +68,10 @@ async function selectFolder() {
     @click="selectFolder"
   />
 
-  <p v-if="show_message_error" class="error-message" role="alert">
+  <div v-if="show_message_error" class="error-message" role="alert">
     {{ message_error }}
-  </p>
+    <button aria-label="Dismiss error" title="Dismiss error" @click="show_message_error = false">×</button>
+  </div>
 
   <div class="dialog-actions">
     <button class="btn" @click="emit('close')">Cancel</button>
@@ -146,8 +153,23 @@ async function selectFolder() {
 }
 
 .error-message {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
   margin: 12px 0 0;
   color: var(--git-error);
   font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.error-message button {
+  flex: none;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
 }
 </style>

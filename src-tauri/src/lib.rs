@@ -1,4 +1,5 @@
 mod git;
+mod git_config;
 use git2::{BranchType, Repository};
 
 mod core;
@@ -69,6 +70,57 @@ async fn get_working_tree_changes(repo_path: String) -> Result<ChangeSnapshot, S
     tokio::task::spawn_blocking(move || changes::load(&repo_path))
         .await
         .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn get_git_config(
+    repo_path: Option<String>,
+    scope: String,
+) -> Result<Vec<git_config::GitConfigEntry>, String> {
+    tokio::task::spawn_blocking(move || git_config::read(repo_path.as_deref(), &scope))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn save_git_identity(
+    repo_path: Option<String>,
+    scope: String,
+    name: String,
+    email: String,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        git_config::save_identity(repo_path.as_deref(), &scope, &name, &email)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn set_git_config_value(
+    repo_path: Option<String>,
+    scope: String,
+    key: String,
+    value: String,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        git_config::set_value(repo_path.as_deref(), &scope, &key, &value)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn remove_git_config_value(
+    repo_path: Option<String>,
+    scope: String,
+    key: String,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        git_config::remove_value(repo_path.as_deref(), &scope, &key)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -227,6 +279,10 @@ pub fn run() {
             get_remote_branches,
             get_local_branches,
             get_working_tree_changes,
+            get_git_config,
+            save_git_identity,
+            set_git_config_value,
+            remove_git_config_value,
             stage_file,
             unstage_file,
             apply_hunks,

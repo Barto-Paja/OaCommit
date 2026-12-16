@@ -37,6 +37,7 @@ The available bundle formats depend on the host platform and its Tauri build dep
 2. Review the **Staged** and **Unstaged** file lists and select a file to inspect its diff.
 3. Use **Stage** or **Unstage** for a whole file. For supported text files, select added or removed lines with the checkboxes, then stage, unstage, or discard that selection; hunk controls are available as well.
 4. Enter a commit message and commit the staged changes. Only the index is committed; remaining working tree edits stay unstaged.
+5. Use **Git settings** in the top bar to configure your commit name and email. Choose global settings for all repositories or local settings for the open repository. The advanced view edits other Git configuration keys.
 
 Discard is destructive. The app asks for confirmation and checks that the displayed change has not gone stale before applying the operation.
 
@@ -44,7 +45,7 @@ Discard is destructive. The app asks for confirmation and checks that the displa
 
 - Partial hunk and line operations do not support binary, added, deleted, renamed, copied, or type-changed files.
 - Conflict resolution, remote synchronization, and support for Windows/macOS have not been verified as release features.
-- A Git author name and email must be configured for commits.
+- A Git author name and email must be configured in **Git settings** before creating commits.
 
 ## Checks
 

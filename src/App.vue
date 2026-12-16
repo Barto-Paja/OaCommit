@@ -47,6 +47,13 @@ interface ChangeSnapshot {
   conflict_keys: string[];
 }
 
+interface GitConfigEntry {
+  key: string;
+  value: string;
+}
+
+type GitConfigScope = "global" | "local";
+
 type ThemeName = "ancient-oak" | "cyber" | "holy-cream";
 
 const availableThemes: ThemeName[] = ["ancient-oak", "cyber", "holy-cream"];
@@ -78,6 +85,17 @@ const watcherError = ref("");
 const windowFocused = ref(document.hasFocus() && document.visibilityState === "visible");
 const errorMessage = ref("");
 const operationError = ref("");
+const showGitSettings = ref(false);
+const gitConfigScope = ref<GitConfigScope>("global");
+const gitConfigTab = ref<"simple" | "advanced">("simple");
+const gitConfigEntries = ref<GitConfigEntry[]>([]);
+const gitConfigLoading = ref(false);
+const gitConfigSaving = ref(false);
+const gitConfigName = ref("");
+const gitConfigEmail = ref("");
+const gitConfigKey = ref("");
+const gitConfigValue = ref("");
+const gitConfigNotice = ref("");
 const busyFileKey = ref<string | null>(null);
 const commitMessage = ref("");
 const committing = ref(false);
@@ -92,6 +110,7 @@ let stopWatchingRepository: UnwatchFn | null = null;
 let repositoryWatchVersion = 0;
 let refreshPending = false;
 let refreshInterval: number | null = null;
+let gitConfigLoadVersion = 0;
 
 function stopRefreshPolling() {
   if (refreshInterval !== null) {
@@ -189,11 +208,130 @@ function finishPendingRefresh() {
 
 watch([loading, refreshing, committing, busyFileKey], finishPendingRefresh);
 
+watch(gitConfigScope, () => {
+  if (showGitSettings.value) {
+    void loadGitSettings();
+  }
+});
+
+function gitConfigArgs() {
+  return {
+    repoPath: name.value || null,
+    scope: gitConfigScope.value,
+  };
+}
+
+async function loadGitSettings() {
+  const loadVersion = ++gitConfigLoadVersion;
+  gitConfigLoading.value = true;
+  try {
+    const entries = await invoke<GitConfigEntry[]>("get_git_config", gitConfigArgs());
+    if (loadVersion !== gitConfigLoadVersion) return;
+    gitConfigEntries.value = entries;
+    gitConfigName.value = entries.find((entry) => entry.key.toLowerCase() === "user.name")?.value ?? "";
+    gitConfigEmail.value = entries.find((entry) => entry.key.toLowerCase() === "user.email")?.value ?? "";
+  }
+  catch (error) {
+    if (loadVersion === gitConfigLoadVersion) {
+      operationError.value = `Could not load Git settings: ${String(error)}`;
+    }
+  }
+  finally {
+    if (loadVersion === gitConfigLoadVersion) {
+      gitConfigLoading.value = false;
+    }
+  }
+}
+
+async function openGitSettings() {
+  showGitSettings.value = true;
+  gitConfigTab.value = "simple";
+  gitConfigNotice.value = "";
+  await loadGitSettings();
+}
+
+function closeGitSettings() {
+  showGitSettings.value = false;
+}
+
+async function saveGitIdentity() {
+  gitConfigSaving.value = true;
+  gitConfigNotice.value = "";
+  try {
+    await invoke("save_git_identity", {
+      ...gitConfigArgs(),
+      name: gitConfigName.value,
+      email: gitConfigEmail.value,
+    });
+    gitConfigNotice.value = `Git identity saved to ${gitConfigScope.value} configuration.`;
+    await loadGitSettings();
+  }
+  catch (error) {
+    operationError.value = `Could not save Git identity: ${String(error)}`;
+  }
+  finally {
+    gitConfigSaving.value = false;
+  }
+}
+
+async function saveAdvancedGitConfig() {
+  gitConfigSaving.value = true;
+  gitConfigNotice.value = "";
+  try {
+    await invoke("set_git_config_value", {
+      ...gitConfigArgs(),
+      key: gitConfigKey.value,
+      value: gitConfigValue.value,
+    });
+    gitConfigNotice.value = `Saved ${gitConfigKey.value.trim()} to ${gitConfigScope.value} configuration.`;
+    gitConfigKey.value = "";
+    gitConfigValue.value = "";
+    await loadGitSettings();
+  }
+  catch (error) {
+    operationError.value = `Could not save Git setting: ${String(error)}`;
+  }
+  finally {
+    gitConfigSaving.value = false;
+  }
+}
+
+async function removeAdvancedGitConfig(entry: GitConfigEntry) {
+  if (!window.confirm(`Remove ${entry.key} from ${gitConfigScope.value} Git configuration?`)) return;
+  gitConfigSaving.value = true;
+  gitConfigNotice.value = "";
+  try {
+    await invoke("remove_git_config_value", {
+      ...gitConfigArgs(),
+      key: entry.key,
+    });
+    gitConfigNotice.value = `Removed ${entry.key} from ${gitConfigScope.value} configuration.`;
+    await loadGitSettings();
+  }
+  catch (error) {
+    operationError.value = `Could not remove Git setting: ${String(error)}`;
+  }
+  finally {
+    gitConfigSaving.value = false;
+  }
+}
+
+function editAdvancedGitConfig(entry: GitConfigEntry) {
+  gitConfigKey.value = entry.key;
+  gitConfigValue.value = entry.value;
+}
+
+function safeGitConfigValue(entry: GitConfigEntry) {
+  if (/(credential|password|token|secret|extraheader)/i.test(entry.key)) {
+    return "•••••••• (hidden)";
+  }
+  return entry.value.replace(/(https?:\/\/)[^/@\s]+@/i, "$1••••••@");
+}
+
 async function loadRepository(path: string) {
   stopRepositoryWatch();
   loading.value = true;
   errorMessage.value = "";
-  operationError.value = "";
 
   try {
     const [nextCommits, nextLocalBranches, nextRemoteBranches, nextChanges] = await Promise.all([
@@ -211,6 +349,9 @@ async function loadRepository(path: string) {
     selectedCommit.value = null;
     selectedLineKeys.value = new Set();
     await watchRepository(path);
+    if (showGitSettings.value && gitConfigScope.value === "local") {
+      await loadGitSettings();
+    }
   }
   catch (error) {
     errorMessage.value = String(error);
@@ -236,7 +377,6 @@ async function refreshRepository() {
 
   const path = name.value;
   refreshing.value = true;
-  operationError.value = "";
   try {
     const [nextCommits, nextLocalBranches, nextRemoteBranches, nextChanges] = await Promise.all([
       invoke<CommitView[]>("get_git_log", { repoPath: path }),
@@ -255,10 +395,18 @@ async function refreshRepository() {
     selectedCommit.value = nextCommits.find((commit) => commit.hash === previousCommitHash) ?? null;
 
     if (previousSelection) {
-      const currentFiles = previousSelection.kind === "staged" ? nextChanges.staged : nextChanges.unstaged;
-      const currentFile = currentFiles.find((file) => file.path_key === previousSelection.file.path_key);
-      if (currentFile?.snapshot_token === previousSelection.file.snapshot_token) {
-        selectedChange.value = { file: currentFile, kind: previousSelection.kind };
+      const preferredFiles = previousSelection.kind === "staged" ? nextChanges.staged : nextChanges.unstaged;
+      const fallbackFiles = previousSelection.kind === "staged" ? nextChanges.unstaged : nextChanges.staged;
+      const fallbackKind = previousSelection.kind === "staged" ? "unstaged" : "staged";
+      const preferredFile = preferredFiles.find((file) => file.path_key === previousSelection.file.path_key);
+      const currentFile = preferredFile
+        ?? fallbackFiles.find((file) => file.path_key === previousSelection.file.path_key);
+      if (currentFile) {
+        const currentKind = preferredFile ? previousSelection.kind : fallbackKind;
+        selectedChange.value = { file: currentFile, kind: currentKind };
+        if (currentFile.snapshot_token !== previousSelection.file.snapshot_token) {
+          selectedLineKeys.value = new Set();
+        }
       }
       else {
         selectedChange.value = null;
@@ -287,7 +435,6 @@ onUnmounted(() => {
 async function createCommit() {
   if (!name.value || !commitMessage.value.trim() || !changes.value.staged.length || committing.value) return;
   committing.value = true;
-  operationError.value = "";
   try {
     await invoke("create_commit", { repoPath: name.value, message: commitMessage.value });
     commitMessage.value = "";
@@ -307,7 +454,6 @@ async function updateFileStage(file: FileChange, operation: "stage_file" | "unst
   }
 
   busyFileKey.value = file.path_key;
-  operationError.value = "";
 
   try {
     changes.value = await invoke<ChangeSnapshot>(operation, {
@@ -335,10 +481,9 @@ async function updateFileStage(file: FileChange, operation: "stage_file" | "unst
 }
 
 async function updateHunkStage(hunkIndex: number) {
-  if (!name.value || !selectedChange.value) return;
+  if (!name.value || !selectedChange.value || selectedLineKeys.value.size) return;
   const { file, kind } = selectedChange.value;
   busyFileKey.value = file.path_key;
-  operationError.value = "";
   try {
     changes.value = await invoke<ChangeSnapshot>("apply_hunks", {
       repoPath: name.value,
@@ -396,7 +541,6 @@ async function applySelectedLines(operation: "stage" | "unstage" | "discard") {
     return { hunkIndex, lineIndex };
   });
   busyFileKey.value = file.path_key;
-  operationError.value = "";
   try {
     changes.value = await invoke<ChangeSnapshot>("apply_lines", {
       repoPath: name.value,
@@ -427,7 +571,6 @@ async function applySelectedLines(operation: "stage" | "unstage" | "discard") {
 async function discardFile(file: FileChange) {
   if (!name.value || !window.confirm(`Discard all unstaged changes in ${file.path}? This cannot be undone.`)) return;
   busyFileKey.value = file.path_key;
-  operationError.value = "";
   try {
     changes.value = await invoke<ChangeSnapshot>("discard_file", {
       repoPath: name.value,
@@ -452,11 +595,11 @@ async function discardFile(file: FileChange) {
 }
 
 async function discardHunk(hunkIndex: number) {
-  if (!name.value || !selectedChange.value || selectedChange.value.kind !== "unstaged") return;
+  if (!name.value || !selectedChange.value || selectedChange.value.kind !== "unstaged" || selectedLineKeys.value.size) return;
   const { file } = selectedChange.value;
-  if (!window.confirm(`Discard this hunk in ${file.path}? This cannot be undone.`)) return;
+  const changedLines = file.hunks[hunkIndex]?.lines.filter((line) => line.origin === "+" || line.origin === "-").length ?? 0;
+  if (!window.confirm(`Discard all ${changedLines} changed lines in this hunk of ${file.path}? This cannot be undone.`)) return;
   busyFileKey.value = file.path_key;
-  operationError.value = "";
   try {
     changes.value = await invoke<ChangeSnapshot>("discard_hunks", {
       repoPath: name.value,
@@ -482,32 +625,37 @@ async function discardHunk(hunkIndex: number) {
 }
 
 async function get_git_log() {
-  const path = await open({
-    directory: true,
-    multiple: false,
-  });
+  try {
+    const path = await open({
+      directory: true,
+      multiple: false,
+    });
 
-  if (path) {
-    await loadRepository(path);
+    if (path) {
+      await loadRepository(path);
+    }
+  }
+  catch (error) {
+    operationError.value = `Could not open the folder picker: ${String(error)}`;
   }
 }
 
 async function git_init() {
-  const path = await open({
-    directory: true,
-    multiple: false,
-  });
-
-  if (!path) {
-    return;
-  }
-
   try {
+    const path = await open({
+      directory: true,
+      multiple: false,
+    });
+
+    if (!path) {
+      return;
+    }
+
     await invoke("git_init", { repoPath: path });
     await loadRepository(path);
   }
   catch (error) {
-    console.error("Błąd:", error);
+    operationError.value = `Could not initialize the repository: ${String(error)}`;
   }
 }
 </script>
@@ -548,9 +696,104 @@ async function git_init() {
           <option value="holy-cream">Holy Cream</option>
         </select>
       </label>
+      <button class="action-button" @click="showGitSettings ? closeGitSettings() : openGitSettings()">
+        {{ showGitSettings ? 'Back' : 'Git settings' }}
+      </button>
     </header>
 
-    <div class="workspace">
+    <div v-if="operationError" class="error-toast" role="alert" aria-live="assertive">
+      <span class="error-toast-icon">!</span>
+      <p>{{ operationError }}</p>
+      <button class="error-toast-close" aria-label="Dismiss error" title="Dismiss error" @click="operationError = ''">×</button>
+    </div>
+
+    <section v-if="showGitSettings" class="settings-page">
+      <div class="settings-page-heading">
+        <div>
+          <span class="eyebrow">GIT CONFIGURATION</span>
+          <h1>Git settings</h1>
+          <p>Manage the identity and options Git uses for this user or repository.</p>
+        </div>
+        <button class="action-button" @click="closeGitSettings">Back to repository</button>
+      </div>
+
+      <div class="settings-layout">
+        <aside class="settings-nav content-panel">
+          <label class="settings-scope">
+            <span>Configuration scope</span>
+            <select v-model="gitConfigScope">
+              <option value="global">Global · all repositories</option>
+              <option value="local" :disabled="!name">Local · current repository</option>
+            </select>
+          </label>
+          <button
+            class="settings-nav-button"
+            :class="{ selected: gitConfigTab === 'simple' }"
+            :aria-pressed="gitConfigTab === 'simple'"
+            @click="gitConfigTab = 'simple'"
+          >Simple setup</button>
+          <button
+            class="settings-nav-button"
+            :class="{ selected: gitConfigTab === 'advanced' }"
+            :aria-pressed="gitConfigTab === 'advanced'"
+            @click="gitConfigTab = 'advanced'"
+          >Advanced config</button>
+        </aside>
+
+        <section class="settings-content content-panel">
+          <div v-if="gitConfigNotice" class="settings-notice" role="status">{{ gitConfigNotice }}</div>
+          <div v-if="gitConfigLoading" class="settings-loading" role="status">Loading Git settings…</div>
+          <template v-else-if="gitConfigTab === 'simple'">
+            <span class="eyebrow">BASIC SETTINGS</span>
+            <h2>Commit identity</h2>
+            <p class="settings-description">Git adds this name and email to every commit you create.</p>
+            <form class="settings-form" @submit.prevent="saveGitIdentity">
+              <label for="git-user-name">Name</label>
+              <input id="git-user-name" v-model="gitConfigName" autocomplete="name" placeholder="Your name" />
+              <label for="git-user-email">Email</label>
+              <input id="git-user-email" v-model="gitConfigEmail" type="email" autocomplete="email" placeholder="you@example.com" />
+              <button class="action-button action-primary" type="submit" :disabled="gitConfigSaving || !gitConfigName.trim() || !gitConfigEmail.trim()">
+                {{ gitConfigSaving ? 'Saving…' : 'Save identity' }}
+              </button>
+            </form>
+            <p class="settings-hint">{{ gitConfigScope === 'global' ? 'Saved for all repositories used by your account.' : `Saved only in ${name}.` }}</p>
+          </template>
+
+          <template v-else>
+            <span class="eyebrow">ADVANCED SETTINGS</span>
+            <h2>Git configuration</h2>
+            <p class="settings-description">Edit any Git key directly. Sensitive values are hidden in the list.</p>
+            <form class="advanced-config-form" @submit.prevent="saveAdvancedGitConfig">
+              <div class="settings-field">
+                <label for="git-config-key">Key</label>
+                <input id="git-config-key" v-model="gitConfigKey" placeholder="core.autocrlf" required />
+              </div>
+              <div class="settings-field">
+                <label for="git-config-value">Value</label>
+                <input id="git-config-value" v-model="gitConfigValue" placeholder="true" />
+              </div>
+              <button class="action-button action-primary" type="submit" :disabled="gitConfigSaving || !gitConfigKey.trim()">
+                {{ gitConfigSaving ? 'Saving…' : 'Save setting' }}
+              </button>
+            </form>
+            <div class="config-list-heading">
+              <h3>{{ gitConfigScope === 'global' ? 'Global values' : 'Repository values' }}</h3>
+              <span>{{ gitConfigEntries.length }}</span>
+            </div>
+            <div v-if="!gitConfigEntries.length" class="settings-empty">No settings at this scope yet.</div>
+            <div v-for="(entry, index) in gitConfigEntries" :key="`${entry.key}:${index}`" class="config-row">
+              <button class="config-entry" :title="`Edit ${entry.key}`" @click="editAdvancedGitConfig(entry)">
+                <code>{{ entry.key }}</code>
+                <span>{{ safeGitConfigValue(entry) }}</span>
+              </button>
+              <button class="config-remove" :disabled="gitConfigSaving" @click="removeAdvancedGitConfig(entry)">Remove</button>
+            </div>
+          </template>
+        </section>
+      </div>
+    </section>
+
+    <div v-show="!showGitSettings" class="workspace">
       <aside class="branch-sidebar">
         <div class="sidebar-heading">
           <span class="eyebrow">REPOSITORY</span>
@@ -588,6 +831,7 @@ async function git_init() {
         <div v-else-if="errorMessage" class="state-card error-card" role="alert">
           <span class="state-icon">!</span>
           <div><strong>Could not open repository</strong><p>{{ errorMessage }}</p></div>
+          <button class="error-toast-close" aria-label="Dismiss error" title="Dismiss error" @click="errorMessage = ''">×</button>
         </div>
         <div v-else-if="!name" class="welcome-card">
           <div class="welcome-mark" aria-hidden="true">&lt;/&gt;</div>
@@ -597,9 +841,6 @@ async function git_init() {
           <button class="action-button action-primary" @click="get_git_log">Choose local repository</button>
         </div>
         <template v-else>
-          <div v-if="operationError" class="operation-error" role="alert">
-            <span>!</span> {{ operationError }}
-          </div>
           <section class="content-panel changes-panel" aria-label="Working tree changes">
             <div class="panel-heading">
               <div>
@@ -694,24 +935,28 @@ async function git_init() {
                     <span>{{ selectedLineKeys.size }} selected lines</span>
                     <button v-if="selectedChange.kind === 'unstaged'" class="file-action" :disabled="busyFileKey !== null" @click="applySelectedLines('stage')">Stage selected</button>
                     <button v-else class="file-action" :disabled="busyFileKey !== null" @click="applySelectedLines('unstage')">Unstage selected</button>
-                    <button v-if="selectedChange.kind === 'unstaged'" class="file-action destructive-action" :disabled="busyFileKey !== null" @click="applySelectedLines('discard')">Discard selected</button>
+                    <button v-if="selectedChange.kind === 'unstaged'" class="file-action destructive-action" :disabled="busyFileKey !== null" @click="applySelectedLines('discard')">
+                      Discard selected {{ selectedLineKeys.size === 1 ? 'line' : 'lines' }}
+                    </button>
                   </div>
                   <div v-for="(hunk, hunkIndex) in selectedChange.file.hunks" :key="hunkIndex" class="diff-hunk">
                     <div class="hunk-heading">
                       <pre class="hunk-header">{{ hunk.header }}</pre>
                       <button
                         class="file-action"
-                        :disabled="busyFileKey !== null || !supportsPartialChange(selectedChange.file)"
+                        :disabled="busyFileKey !== null || !supportsPartialChange(selectedChange.file) || selectedLineKeys.size > 0"
+                        :title="selectedLineKeys.size ? 'Clear the selected lines to enable whole-hunk actions.' : 'Stage every changed line in this hunk.'"
                         @click="updateHunkStage(hunkIndex)"
                       >
-                        {{ selectedChange.kind === 'staged' ? 'Unstage hunk' : 'Stage hunk' }}
+                        {{ selectedChange.kind === 'staged' ? 'Unstage entire hunk' : 'Stage entire hunk' }}
                       </button>
                       <button
                         v-if="selectedChange.kind === 'unstaged'"
                         class="file-action destructive-action"
-                        :disabled="busyFileKey !== null || !supportsPartialChange(selectedChange.file)"
+                        :disabled="busyFileKey !== null || !supportsPartialChange(selectedChange.file) || selectedLineKeys.size > 0"
+                        :title="selectedLineKeys.size ? 'Use Discard selected lines above to discard only the checked lines.' : 'Discard every changed line in this hunk.'"
                         @click="discardHunk(hunkIndex)"
-                      >Discard hunk</button>
+                      >Discard entire hunk</button>
                     </div>
                     <div v-for="(line, lineIndex) in hunk.lines" :key="lineIndex" class="diff-line" :class="`diff-${line.origin === '+' ? 'add' : line.origin === '-' ? 'remove' : 'context'}`">
                       <input
@@ -817,6 +1062,84 @@ async function git_init() {
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-topbar);
 }
+
+.error-toast {
+  position: fixed;
+  top: 88px;
+  right: 20px;
+  z-index: 20;
+  width: min(540px, calc(100vw - 40px));
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--git-error);
+  border-radius: 7px;
+  color: var(--git-error);
+  background: var(--git-error-surface);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+  font-size: 12px;
+}
+.error-toast p { margin: 1px 0 0; overflow-wrap: anywhere; }
+.error-toast-icon { font-weight: 800; }
+.error-toast-close {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+  font-size: 19px;
+  line-height: 1;
+  cursor: pointer;
+}
+.error-toast-close:hover { border-color: currentColor; }
+
+.settings-page { max-width: 1120px; margin: 0 auto; padding: 26px 24px 40px; }
+.settings-page-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 20px; }
+.settings-page-heading h1 { margin: 5px 0; color: var(--text-primary); font-size: 23px; }
+.settings-page-heading p { margin: 0; color: var(--text-muted); font-size: 12px; }
+.settings-layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); align-items: start; gap: 16px; }
+.settings-nav { display: grid; gap: 7px; padding: 14px; }
+.settings-scope { display: grid; gap: 7px; margin-bottom: 9px; color: var(--text-secondary); font-size: 11px; font-weight: 600; }
+.settings-scope select, .settings-field input, .settings-form input {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  color: var(--text-primary);
+  background: var(--input-background);
+  font: 12px ui-sans-serif, system-ui, sans-serif;
+}
+.settings-nav-button { min-height: 36px; padding: 0 10px; border: 1px solid transparent; border-radius: 5px; color: var(--text-secondary); background: transparent; text-align: left; font-size: 12px; cursor: pointer; }
+.settings-nav-button:hover, .settings-nav-button.selected { border-color: var(--border-subtle); color: var(--text-primary); background: var(--surface-hover); }
+.settings-content { min-width: 0; min-height: 360px; padding: 22px; }
+.settings-content h2 { margin: 5px 0; color: var(--text-primary); font-size: 18px; }
+.settings-description { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.6; }
+.settings-form { max-width: 500px; display: grid; gap: 7px; margin-top: 21px; }
+.settings-form label, .settings-field label { color: var(--text-secondary); font-size: 11px; font-weight: 600; }
+.settings-form input { margin-bottom: 7px; }
+.settings-form .action-button { justify-self: start; margin-top: 5px; }
+.settings-hint { margin: 14px 0 0; color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; }
+.settings-notice { margin-bottom: 17px; padding: 9px 11px; border: 1px solid var(--git-success); border-radius: 6px; color: var(--git-success); background: var(--surface-raised); font-size: 12px; }
+.settings-loading, .settings-empty { padding: 15px 0; color: var(--text-muted); font-size: 12px; }
+.advanced-config-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 10px; margin-top: 18px; }
+.settings-field { min-width: 0; display: grid; gap: 6px; }
+.config-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 24px 0 8px; padding-bottom: 8px; border-bottom: 1px solid var(--border-subtle); }
+.config-list-heading h3 { margin: 0; color: var(--text-secondary); font-size: 12px; }
+.config-list-heading span { color: var(--text-muted); font: 11px ui-monospace, SFMono-Regular, Consolas, monospace; }
+.config-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--border-subtle); }
+.config-entry { min-width: 0; flex: 1; display: grid; gap: 4px; padding: 5px 7px; border: 1px solid transparent; border-radius: 4px; color: var(--text-secondary); background: transparent; text-align: left; cursor: pointer; }
+.config-entry:hover { border-color: var(--border-subtle); background: var(--surface-hover); }
+.config-entry code { color: var(--text-primary); font: 11px ui-monospace, SFMono-Regular, Consolas, monospace; }
+.config-entry span { overflow: hidden; color: var(--text-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.config-remove { flex: none; padding: 5px 8px; border: 1px solid var(--border-subtle); border-radius: 5px; color: var(--git-error); background: var(--surface-raised); font-size: 10px; cursor: pointer; }
+.config-remove:hover:not(:disabled) { border-color: var(--git-error); }
+.config-remove:disabled { opacity: 0.5; cursor: wait; }
 
 .brand-lockup { display: flex; align-items: center; gap: 12px; min-width: 210px; }
 .brand-mark {
@@ -976,6 +1299,7 @@ async function git_init() {
 .welcome-card h1 { margin: 8px 0; color: var(--text-primary); font-size: 23px; }
 .welcome-card p { margin: 0 0 23px; color: var(--text-muted); font-size: 13px; }
 .state-card { max-width: 620px; display: flex; align-items: center; gap: 16px; margin: 9vh auto; padding: 24px; }
+.error-card .error-toast-close { margin-left: auto; }
 .state-card strong { color: var(--text-primary); font-size: 14px; }
 .state-card p { margin: 5px 0 0; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .state-icon { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; color: var(--git-error); background: var(--git-error-surface); font-weight: 700; }
@@ -985,11 +1309,12 @@ async function git_init() {
 .clone-dialog { width: min(460px, 100%); padding: 22px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface-panel); box-shadow: 0 22px 90px rgba(0, 0, 0, 0.55); }
 
 @media (max-width: 1050px) {
-  .topbar { gap: 12px; }
+  .topbar { flex-wrap: wrap; gap: 12px; }
   .brand-lockup { min-width: 170px; }
-  .repository-indicator { flex: 1; max-width: none; }
-  .toolbar { margin-left: 0; }
+  .repository-indicator { order: 5; width: 100%; max-width: none; }
+  .toolbar { margin-left: auto; }
   .workspace { grid-template-columns: 190px minmax(0, 1fr); }
+  .settings-page { padding: 22px 16px 32px; }
   .commit-sidebar { grid-column: 2; width: auto; border-top: 1px solid var(--border-subtle); border-left: 0; }
   .commit-sidebar .sidebar-heading h2 { max-width: 80%; }
   .commit-metadata { display: grid; grid-template-columns: 60px 1fr; gap: 7px 12px; }
@@ -1001,10 +1326,17 @@ async function git_init() {
   .topbar { flex-wrap: wrap; gap: 12px; padding: 12px 14px; }
   .brand-lockup { min-width: 0; flex: 1; }
   .repository-indicator { order: 3; width: 100%; max-width: none; }
-  .toolbar { gap: 5px; }
+  .toolbar { gap: 5px; margin-left: 0; }
   .action-button { padding: 0 9px; }
   .theme-picker { min-width: 112px; }
   .workspace { display: block; }
+  .settings-page { padding: 18px 12px 28px; }
+  .settings-page-heading { align-items: flex-start; }
+  .settings-layout { grid-template-columns: 1fr; }
+  .settings-nav { grid-template-columns: 1fr 1fr; }
+  .settings-scope { grid-column: 1 / -1; }
+  .settings-content { padding: 17px; }
+  .advanced-config-form { grid-template-columns: 1fr; }
   .branch-sidebar { border-right: 0; border-bottom: 1px solid var(--border-subtle); padding: 13px; }
   .branch-sidebar .sidebar-heading, .sidebar-footer { display: none; }
   .branch-group { display: inline-block; max-width: 50%; padding: 4px 6px; vertical-align: top; }
