@@ -166,6 +166,13 @@ async fn fetch_remotes(repo_path: String) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
+async fn pull_remote(repo_path: String) -> Result<(Vec<String>, String), String> {
+    tokio::task::spawn_blocking(move || remote::pull(&repo_path))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn stage_file(
     repo_path: String,
     path_key: String,
@@ -332,6 +339,7 @@ pub fn run() {
             merge_branch,
             rebase_branch,
             fetch_remotes,
+            pull_remote,
             stage_file,
             unstage_file,
             apply_hunks,

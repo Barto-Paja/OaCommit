@@ -82,6 +82,7 @@ const currentBranch = ref<string | null>(null);
 const show_clone_repo_popup = ref(false);
 const loading = ref(false);
 const fetching = ref(false);
+const pulling = ref(false);
 const refreshing = ref(false);
 const watchingRepository = ref(false);
 const watcherError = ref("");
@@ -218,7 +219,7 @@ function finishPendingRefresh() {
   window.setTimeout(() => void refreshRepository(), 0);
 }
 
-watch([loading, refreshing, committing, busyFileKey], finishPendingRefresh);
+watch([loading, refreshing, committing, busyFileKey, fetching, pulling], finishPendingRefresh);
 
 watch(gitConfigScope, () => {
   if (showGitSettings.value) {
@@ -405,7 +406,14 @@ function openClonedRepository(repoPath: string) {
 
 async function refreshRepository() {
   if (!name.value) return;
-  if (loading.value || refreshing.value || committing.value || busyFileKey.value) {
+  if (
+    loading.value
+    || refreshing.value
+    || committing.value
+    || busyFileKey.value
+    || fetching.value
+    || pulling.value
+  ) {
     refreshPending = true;
     return;
   }
@@ -549,6 +557,26 @@ async function fetchRemotes() {
   }
   finally {
     fetching.value = false;
+  }
+}
+
+async function pullRemote() {
+  if (!name.value || pulling.value) return;
+  pulling.value = true;
+  operationError.value = "";
+  try {
+    const [remotes, result] = await invoke<[string[], string]>("pull_remote", { repoPath: name.value });
+    await loadRepository(name.value);
+    operationSuccess.value = result === "already up to date"
+      ? `Already up to date with ${remotes.join(", ")}.`
+      : `Pulled from ${remotes.join(", ")} (${result}).`;
+  }
+  catch (error) {
+    await refreshRepository();
+    operationError.value = `Pull failed: ${String(error)}`;
+  }
+  finally {
+    pulling.value = false;
   }
 }
 
@@ -806,6 +834,9 @@ async function git_init() {
       <nav class="toolbar" aria-label="Repository actions">
         <button class="action-button" :disabled="!name || loading || fetching" @click="fetchRemotes">
           <span class="button-symbol">↓</span> {{ fetching ? 'Fetching…' : 'Fetch' }}
+        </button>
+        <button class="action-button" :disabled="!name || loading || pulling" @click="pullRemote">
+          <span class="button-symbol">⇵</span> {{ pulling ? 'Pulling…' : 'Pull' }}
         </button>
         <button class="action-button" :disabled="loading" @click="get_git_log">
           <span class="button-symbol">↗</span> Open

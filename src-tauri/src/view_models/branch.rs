@@ -64,6 +64,22 @@ pub fn merge(repo_path: &str, branch_name: &str) -> Result<String, String> {
     }
 
     let repository = Repository::open(repo_path).map_err(|error| error.to_string())?;
+    let target_id = repository
+        .find_branch(branch_name, BranchType::Local)
+        .map_err(|error| error.to_string())?
+        .get()
+        .target()
+        .ok_or_else(|| format!("Branch '{branch_name}' has no commit."))?;
+    drop(repository);
+    merge_target(repo_path, target_id, branch_name)
+}
+
+pub fn merge_target(
+    repo_path: &str,
+    target_id: git2::Oid,
+    branch_name: &str,
+) -> Result<String, String> {
+    let repository = Repository::open(repo_path).map_err(|error| error.to_string())?;
     if repository.state() != RepositoryState::Clean {
         return Err("Finish or abort the current Git operation before merging.".to_string());
     }
@@ -80,12 +96,8 @@ pub fn merge(repo_path: &str, branch_name: &str) -> Result<String, String> {
         .ok_or_else(|| "Merge requires an attached local branch.".to_string())?
         .to_string();
     let ours = head.peel_to_commit().map_err(|error| error.to_string())?;
-    let target_branch = repository
-        .find_branch(branch_name, BranchType::Local)
-        .map_err(|error| error.to_string())?;
-    let theirs = target_branch
-        .get()
-        .peel_to_commit()
+    let theirs = repository
+        .find_commit(target_id)
         .map_err(|error| error.to_string())?;
 
     if ours.id() == theirs.id() {

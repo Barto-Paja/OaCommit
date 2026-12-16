@@ -72,6 +72,42 @@ pub fn fetch_all(repo_path: &str) -> Result<Vec<String>, String> {
     Ok(remotes)
 }
 
+pub fn pull(repo_path: &str) -> Result<(Vec<String>, String), String> {
+    let remotes = fetch_all(repo_path)?;
+    let repository = Repository::open(repo_path).map_err(|error| error.to_string())?;
+    let head = repository.head().map_err(|error| error.to_string())?;
+    let current_name = head
+        .shorthand()
+        .ok_or_else(|| "Pull requires an attached local branch.".to_string())?
+        .to_string();
+    let current = repository
+        .find_branch(&current_name, git2::BranchType::Local)
+        .map_err(|error| error.to_string())?;
+    let upstream = current
+        .upstream()
+        .map_err(|_| format!("Branch '{current_name}' has no upstream configured."))?;
+    let upstream_name = upstream
+        .get()
+        .name()
+        .ok_or_else(|| "The configured upstream has an invalid reference name.".to_string())?
+        .to_string();
+    let upstream_id = upstream
+        .get()
+        .target()
+        .ok_or_else(|| format!("Upstream '{upstream_name}' has no commit."))?;
+    drop(upstream);
+    drop(current);
+    drop(head);
+    drop(repository);
+
+    let merge_result = crate::view_models::branch::merge_target(
+        repo_path,
+        upstream_id,
+        &upstream_name,
+    )?;
+    Ok((remotes, merge_result))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +138,30 @@ mod tests {
     impl Drop for TestRepo {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn create_commit(repo_path: &str, file_name: &str, content: &str, message: &str) {
+        let repository = Repository::open(repo_path).unwrap();
+        fs::write(PathBuf::from(repo_path).join(file_name), content).unwrap();
+        let mut index = repository.index().unwrap();
+        index.add_path(std::path::Path::new(file_name)).unwrap();
+        let tree_id = index.write_tree().unwrap();
+        index.write().unwrap();
+        let tree = repository.find_tree(tree_id).unwrap();
+        let signature = git2::Signature::now("Test User", "test@example.com").unwrap();
+        let parents = repository
+            .head()
+            .ok()
+            .and_then(|head| head.peel_to_commit().ok());
+        if let Some(parent) = parents {
+            repository
+                .commit(Some("HEAD"), &signature, &signature, message, &tree, &[&parent])
+                .unwrap();
+        } else {
+            repository
+                .commit(Some("HEAD"), &signature, &signature, message, &tree, &[])
+                .unwrap();
         }
     }
 
@@ -136,5 +196,64 @@ mod tests {
             .unwrap_err()
             .contains("no remotes configured"));
         assert!(fetch_all("/not/a/repository").is_err());
+    }
+
+    #[test]
+    fn pull_fetches_and_fast_forwards_the_current_branch() {
+        let source = TestRepo::new();
+        create_commit(source.path(), "base.txt", "base\n", "initial");
+        let clone_path = source.0.with_extension("pull-clone");
+        Repository::clone(source.path(), &clone_path).unwrap();
+        create_commit(source.path(), "upstream.txt", "upstream\n", "upstream change");
+
+        let (remotes, result) = pull(clone_path.to_str().unwrap()).unwrap();
+
+        assert_eq!(remotes, ["origin"]);
+        assert_eq!(result, "fast-forward");
+        assert_eq!(
+            fs::read_to_string(clone_path.join("upstream.txt")).unwrap(),
+            "upstream\n"
+        );
+        fs::remove_dir_all(clone_path).unwrap();
+    }
+
+    #[test]
+    fn pull_conflict_keeps_local_head_and_file_unchanged() {
+        let source = TestRepo::new();
+        create_commit(source.path(), "shared.txt", "base\n", "initial");
+        let clone_path = source.0.with_extension("conflict-clone");
+        Repository::clone(source.path(), &clone_path).unwrap();
+        let branch_name = Repository::open(&clone_path)
+            .unwrap()
+            .head()
+            .unwrap()
+            .shorthand()
+            .unwrap()
+            .to_string();
+        create_commit(source.path(), "shared.txt", "upstream\n", "upstream change");
+        create_commit(
+            clone_path.to_str().unwrap(),
+            "shared.txt",
+            "local\n",
+            "local change",
+        );
+        let original_head = Repository::open(&clone_path)
+            .unwrap()
+            .head()
+            .unwrap()
+            .target()
+            .unwrap();
+
+        assert!(pull(clone_path.to_str().unwrap())
+            .unwrap_err()
+            .contains("No merge was applied"));
+
+        let repository = Repository::open(&clone_path).unwrap();
+        assert_eq!(repository.head().unwrap().target(), Some(original_head));
+        assert_eq!(fs::read_to_string(clone_path.join("shared.txt")).unwrap(), "local\n");
+        assert!(repository
+            .find_reference(&format!("refs/remotes/origin/{branch_name}"))
+            .is_ok());
+        fs::remove_dir_all(clone_path).unwrap();
     }
 }
