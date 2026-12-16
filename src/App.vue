@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { open } from "@tauri-apps/plugin-dialog";
 import { watch as watchFileSystem, type UnwatchFn } from "@tauri-apps/plugin-fs";
 import "/src/assets/styles.css";
@@ -85,6 +86,7 @@ const watcherError = ref("");
 const windowFocused = ref(document.hasFocus() && document.visibilityState === "visible");
 const errorMessage = ref("");
 const operationError = ref("");
+const operationSuccess = ref("");
 const showGitSettings = ref(false);
 const gitConfigScope = ref<GitConfigScope>("global");
 const gitConfigTab = ref<"simple" | "advanced">("simple");
@@ -147,11 +149,19 @@ function handleWindowFocusChange() {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   window.addEventListener("focus", handleWindowFocusChange);
   window.addEventListener("blur", handleWindowFocusChange);
   document.addEventListener("visibilitychange", handleWindowFocusChange);
   updateRefreshPolling();
+
+  const clonedRepoPath = new URLSearchParams(window.location.search).get("repo");
+  if (clonedRepoPath) {
+    const loaded = await loadRepository(clonedRepoPath);
+    if (loaded) {
+      operationSuccess.value = `Repository cloned and opened: ${clonedRepoPath}`;
+    }
+  }
 });
 
 function stopFileSystemWatch() {
@@ -328,7 +338,7 @@ function safeGitConfigValue(entry: GitConfigEntry) {
   return entry.value.replace(/(https?:\/\/)[^/@\s]+@/i, "$1••••••@");
 }
 
-async function loadRepository(path: string) {
+async function loadRepository(path: string): Promise<boolean> {
   stopRepositoryWatch();
   loading.value = true;
   errorMessage.value = "";
@@ -352,6 +362,7 @@ async function loadRepository(path: string) {
     if (showGitSettings.value && gitConfigScope.value === "local") {
       await loadGitSettings();
     }
+    return true;
   }
   catch (error) {
     errorMessage.value = String(error);
@@ -361,11 +372,30 @@ async function loadRepository(path: string) {
     changes.value = { staged: [], unstaged: [], conflicts: [], conflict_keys: [] };
     selectedChange.value = null;
     selectedCommit.value = null;
+    return false;
   }
   finally {
     loading.value = false;
     finishPendingRefresh();
   }
+}
+
+function openClonedRepository(repoPath: string) {
+  show_clone_repo_popup.value = false;
+  const label = `repository-${Date.now()}`;
+  const directoryName = repoPath.split(/[\\/]/).filter(Boolean).slice(-1)[0] || "Repository";
+  const repositoryWindow = new WebviewWindow(label, {
+    title: `OaCommit · ${directoryName}`,
+    url: `index.html?repo=${encodeURIComponent(repoPath)}`,
+    width: 1280,
+    height: 820,
+    minWidth: 800,
+    minHeight: 600,
+  });
+
+  void repositoryWindow.once("tauri://error", (event) => {
+    operationError.value = `Repository cloned successfully, but its window could not open: ${String(event.payload)}`;
+  });
 }
 
 async function refreshRepository() {
@@ -706,6 +736,11 @@ async function git_init() {
       <p>{{ operationError }}</p>
       <button class="error-toast-close" aria-label="Dismiss error" title="Dismiss error" @click="operationError = ''">×</button>
     </div>
+    <div v-if="operationSuccess" class="success-toast" role="status" aria-live="polite">
+      <span class="success-toast-icon">✓</span>
+      <p>{{ operationSuccess }}</p>
+      <button class="success-toast-close" aria-label="Dismiss message" title="Dismiss message" @click="operationSuccess = ''">×</button>
+    </div>
 
     <section v-if="showGitSettings" class="settings-page">
       <div class="settings-page-heading">
@@ -1039,7 +1074,7 @@ async function git_init() {
 
     <div v-if="show_clone_repo_popup" class="modal-backdrop" @click.self="show_clone_repo_popup = false">
       <section class="clone-dialog" role="dialog" aria-modal="true" aria-label="Clone repository">
-        <CloneRepo @close="show_clone_repo_popup = false" />
+        <CloneRepo @close="show_clone_repo_popup = false" @cloned="openClonedRepository" />
       </section>
     </div>
   </main>
@@ -1083,6 +1118,40 @@ async function git_init() {
 }
 .error-toast p { margin: 1px 0 0; overflow-wrap: anywhere; }
 .error-toast-icon { font-weight: 800; }
+.success-toast {
+  position: fixed;
+  top: 88px;
+  right: 20px;
+  z-index: 20;
+  width: min(540px, calc(100vw - 40px));
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--git-success);
+  border-radius: 7px;
+  color: var(--git-success);
+  background: var(--surface-raised);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+  font-size: 12px;
+}
+.success-toast p { margin: 1px 0 0; overflow-wrap: anywhere; }
+.success-toast-icon { font-weight: 800; }
+.success-toast-close {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+  font-size: 19px;
+  line-height: 1;
+  cursor: pointer;
+}
+.success-toast-close:hover { border-color: currentColor; }
 .error-toast-close {
   width: 24px;
   height: 24px;

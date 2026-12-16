@@ -5,24 +5,35 @@ import { nextTick, ref } from "vue";
 
 const emit = defineEmits<{
   close: [];
+  cloned: [repoPath: string];
 }>();
 
 const repoUrl = ref("");
 const destination = ref("");
 const message_error = ref("");
 const show_message_error = ref(false);
+const cloning = ref(false);
 
 async function git_clone() {
+  if (cloning.value) return;
+  cloning.value = true;
+
   try {
-    await invoke("git_clone", { repoPath: destination.value, url: repoUrl.value });
+    const clonedRepoPath = await invoke<string>("git_clone", {
+      repoPath: destination.value,
+      url: repoUrl.value,
+    });
     show_message_error.value = false;
     await nextTick();
-    emit("close");
+    emit("cloned", clonedRepoPath);
   }
   catch (error) {
     console.error("Błąd:", error);
     message_error.value = String(error);
     show_message_error.value = true;
+  }
+  finally {
+    cloning.value = false;
   }
 }
 
@@ -74,9 +85,9 @@ async function selectFolder() {
   </div>
 
   <div class="dialog-actions">
-    <button class="btn" @click="emit('close')">Cancel</button>
-    <button class="btn btn-primary" :disabled="!repoUrl || !destination" @click="git_clone">
-      Clone repository
+    <button class="btn" :disabled="cloning" @click="emit('close')">Cancel</button>
+    <button class="btn btn-primary" :disabled="cloning || !repoUrl || !destination" @click="git_clone">
+      {{ cloning ? 'Cloning…' : 'Clone repository' }}
     </button>
   </div>
 </template>

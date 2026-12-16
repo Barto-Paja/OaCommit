@@ -246,7 +246,7 @@ async fn git_clone(
     state: State<'_, Arc<Mutex<git::GitGate>>>,
     repo_path: String,
     url: String,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let mut git_gate = state.lock().await;
     let repo_name = extract_repo_name(&url)
         .filter(|name| !name.is_empty())
@@ -257,7 +257,8 @@ async fn git_clone(
         .into_owned();
     git_gate.url = url;
     git_gate.clone()?;
-    git_gate.refresh()
+    git_gate.refresh()?;
+    Ok(git_gate.path.clone())
 }
 
 #[cfg_attr(
