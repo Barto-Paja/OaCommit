@@ -494,6 +494,26 @@ async function switchBranch(branchName: string) {
   }
 }
 
+async function mergeBranch(branchName: string) {
+  if (!name.value || !currentBranch.value || branchName === currentBranch.value) return;
+  const confirmed = window.confirm(
+    `Merge '${branchName}' into '${currentBranch.value}'? Conflicting changes will be rejected without applying the merge.`,
+  );
+  if (!confirmed) return;
+
+  try {
+    const repoPath = name.value;
+    const result = await invoke<string>("merge_branch", { repoPath, branchName });
+    await loadRepository(repoPath);
+    operationSuccess.value = result === "already up to date"
+      ? `Branch '${currentBranch.value}' is already up to date.`
+      : `Merged '${branchName}' into '${currentBranch.value}' (${result}).`;
+  }
+  catch (error) {
+    operationError.value = `Could not merge branch: ${String(error)}`;
+  }
+}
+
 onUnmounted(() => {
   window.removeEventListener("focus", handleWindowFocusChange);
   window.removeEventListener("blur", handleWindowFocusChange);
@@ -878,19 +898,26 @@ async function git_init() {
         <section class="branch-group">
           <h3><span class="branch-group-icon local-icon">⌁</span> Local <span>{{ local_branches.length }}</span></h3>
           <div v-if="!local_branches.length" class="sidebar-empty">No local branches</div>
-          <button
-            v-for="branch in local_branches"
-            :key="branch[1]"
-            class="branch-item local-branch-button"
-            :class="{ 'current-branch': branch[1] === currentBranch }"
-            :title="branch[1] === currentBranch ? `${branch[1]} (current)` : `Switch to ${branch[1]}`"
-            :disabled="branch[1] === currentBranch"
-            @click="switchBranch(branch[1])"
-          >
-            <span class="branch-dot" />
-            <span class="branch-name">{{ branch[1] }}</span>
-            <span v-if="branch[1] === currentBranch" class="current-branch-mark">●</span>
-          </button>
+          <div v-for="branch in local_branches" :key="branch[1]" class="branch-row">
+            <button
+              class="branch-item local-branch-button"
+              :class="{ 'current-branch': branch[1] === currentBranch }"
+              :title="branch[1] === currentBranch ? `${branch[1]} (current)` : `Switch to ${branch[1]}`"
+              :disabled="branch[1] === currentBranch"
+              @click="switchBranch(branch[1])"
+            >
+              <span class="branch-dot" />
+              <span class="branch-name">{{ branch[1] }}</span>
+              <span v-if="branch[1] === currentBranch" class="current-branch-mark">●</span>
+            </button>
+            <button
+              v-if="branch[1] !== currentBranch && currentBranch"
+              class="branch-merge-button"
+              :title="`Merge ${branch[1]} into ${currentBranch}`"
+              :aria-label="`Merge ${branch[1]} into ${currentBranch}`"
+              @click="mergeBranch(branch[1])"
+            >↳</button>
+          </div>
         </section>
 
         <section class="branch-group">
@@ -1332,6 +1359,9 @@ async function git_init() {
 .local-branch-button.current-branch { color: var(--git-branch); cursor: default; }
 .local-branch-button:disabled { opacity: 1; }
 .current-branch-mark { margin-left: auto; font-size: 9px; }
+.branch-row { display: flex; align-items: center; gap: 2px; }
+.branch-merge-button { width: 26px; height: 26px; flex: none; border: 1px solid transparent; border-radius: 4px; color: var(--text-muted); background: transparent; font-size: 15px; cursor: pointer; }
+.branch-merge-button:hover { border-color: var(--git-branch); color: var(--git-branch); background: var(--surface-hover); }
 .branch-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--git-branch); }
 .remote-branch .branch-dot { background: var(--accent-secondary); }
 .branch-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
