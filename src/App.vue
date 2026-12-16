@@ -81,6 +81,7 @@ const remote_branches = ref<[string, string][]>([]);
 const currentBranch = ref<string | null>(null);
 const show_clone_repo_popup = ref(false);
 const loading = ref(false);
+const fetching = ref(false);
 const refreshing = ref(false);
 const watchingRepository = ref(false);
 const watcherError = ref("");
@@ -534,6 +535,23 @@ async function rebaseBranch(upstreamName: string) {
   }
 }
 
+async function fetchRemotes() {
+  if (!name.value || fetching.value) return;
+  fetching.value = true;
+  operationError.value = "";
+  try {
+    const remotes = await invoke<string[]>("fetch_remotes", { repoPath: name.value });
+    await refreshRepository();
+    operationSuccess.value = `Fetched ${remotes.join(", ")}.`;
+  }
+  catch (error) {
+    operationError.value = `Fetch failed: ${String(error)}`;
+  }
+  finally {
+    fetching.value = false;
+  }
+}
+
 onUnmounted(() => {
   window.removeEventListener("focus", handleWindowFocusChange);
   window.removeEventListener("blur", handleWindowFocusChange);
@@ -786,6 +804,9 @@ async function git_init() {
       </div>
 
       <nav class="toolbar" aria-label="Repository actions">
+        <button class="action-button" :disabled="!name || loading || fetching" @click="fetchRemotes">
+          <span class="button-symbol">↓</span> {{ fetching ? 'Fetching…' : 'Fetch' }}
+        </button>
         <button class="action-button" :disabled="loading" @click="get_git_log">
           <span class="button-symbol">↗</span> Open
         </button>

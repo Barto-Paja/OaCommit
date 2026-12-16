@@ -1,5 +1,6 @@
 mod git;
 mod git_config;
+mod remote;
 use git2::{BranchType, Repository};
 
 mod core;
@@ -153,6 +154,13 @@ async fn merge_branch(repo_path: String, branch_name: String) -> Result<String, 
 #[tauri::command]
 async fn rebase_branch(repo_path: String, upstream_name: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || view_models::branch::rebase(&repo_path, &upstream_name))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn fetch_remotes(repo_path: String) -> Result<Vec<String>, String> {
+    tokio::task::spawn_blocking(move || remote::fetch_all(&repo_path))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -323,6 +331,7 @@ pub fn run() {
             switch_branch,
             merge_branch,
             rebase_branch,
+            fetch_remotes,
             stage_file,
             unstage_file,
             apply_hunks,
