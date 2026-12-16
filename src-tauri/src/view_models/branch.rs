@@ -1,4 +1,4 @@
-use git2::{Reference, Repository};
+use git2::{build::CheckoutBuilder, BranchType, Reference, Repository, RepositoryState};
 
 pub fn create(repo_path: &str, branch_name: &str) -> Result<(), String> {
     let branch_name = branch_name.trim();
@@ -21,6 +21,39 @@ pub fn create(repo_path: &str, branch_name: &str) -> Result<(), String> {
     repository
         .branch(branch_name, &commit, false)
         .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+pub fn switch(repo_path: &str, branch_name: &str) -> Result<(), String> {
+    let branch_name = branch_name.trim();
+    if branch_name.is_empty() || !Reference::is_valid_name(&format!("refs/heads/{branch_name}")) {
+        return Err(format!("'{branch_name}' is not a valid local branch name."));
+    }
+
+    let repository = Repository::open(repo_path).map_err(|error| error.to_string())?;
+    if repository.state() != RepositoryState::Clean {
+        return Err("Finish or abort the current Git operation before switching branches.".to_string());
+    }
+    let branch = repository
+        .find_branch(branch_name, BranchType::Local)
+        .map_err(|error| error.to_string())?;
+    let reference_name = branch
+        .get()
+        .name()
+        .ok_or_else(|| "The selected branch has an invalid reference name.".to_string())?
+        .to_string();
+    let target = branch
+        .get()
+        .peel_to_tree()
+        .map_err(|error| error.to_string())?;
+
+    repository
+        .checkout_tree(target.as_object(), Some(CheckoutBuilder::new().safe()))
+        .map_err(|error| {
+            format!("Could not switch branches without overwriting local changes: {error}")
+        })?;
+    repository
+        .set_head(&reference_name)
         .map_err(|error| error.to_string())
 }
 
@@ -95,5 +128,22 @@ mod tests {
         assert!(create(test_repo.path(), "bad name").is_err());
         create(test_repo.path(), "feature").unwrap();
         assert!(create(test_repo.path(), "feature").is_err());
+    }
+
+    #[test]
+    fn switches_local_branch_and_preserves_non_conflicting_worktree_changes() {
+        let test_repo = TestRepo::new();
+        test_repo.create_initial_commit();
+        create(test_repo.path(), "feature").unwrap();
+        fs::write(test_repo.0.join("local-note.txt"), "keep this change").unwrap();
+
+        switch(test_repo.path(), "feature").unwrap();
+
+        let repository = Repository::open(test_repo.path()).unwrap();
+        assert_eq!(repository.head().unwrap().shorthand(), Some("feature"));
+        assert_eq!(
+            fs::read_to_string(test_repo.0.join("local-note.txt")).unwrap(),
+            "keep this change"
+        );
     }
 }

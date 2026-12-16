@@ -127,7 +127,7 @@ impl GitGate {
     }
 }
 
-fn current_branch_name(repository: &Repository) -> Result<(Option<String>, bool), String> {
+pub(crate) fn current_branch_name(repository: &Repository) -> Result<(Option<String>, bool), String> {
     match repository.head() {
         Ok(head) if head.is_branch() => Ok((head.shorthand().map(str::to_owned), false)),
         Ok(_) => Ok((None, false)),

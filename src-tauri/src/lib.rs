@@ -55,6 +55,12 @@ fn get_local_branches(repo_path: String) -> Result<Vec<(String, String)>, String
 }
 
 #[tauri::command]
+fn get_current_branch(repo_path: String) -> Result<Option<String>, String> {
+    let repository = Repository::open(repo_path).map_err(|error| error.to_string())?;
+    git::current_branch_name(&repository).map(|(branch_name, _)| branch_name)
+}
+
+#[tauri::command]
 async fn get_git_log(
     state: State<'_, Arc<Mutex<git::GitGate>>>,
     repo_path: String,
@@ -126,6 +132,13 @@ async fn remove_git_config_value(
 #[tauri::command]
 async fn create_branch(repo_path: String, branch_name: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || view_models::branch::create(&repo_path, &branch_name))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn switch_branch(repo_path: String, branch_name: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || view_models::branch::switch(&repo_path, &branch_name))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -286,12 +299,14 @@ pub fn run() {
             get_git_log,
             get_remote_branches,
             get_local_branches,
+            get_current_branch,
             get_working_tree_changes,
             get_git_config,
             save_git_identity,
             set_git_config_value,
             remove_git_config_value,
             create_branch,
+            switch_branch,
             stage_file,
             unstage_file,
             apply_hunks,

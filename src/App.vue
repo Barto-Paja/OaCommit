@@ -78,6 +78,7 @@ const name = ref("");
 const commits = ref<CommitView[]>([]);
 const local_branches = ref<[string, string][]>([]);
 const remote_branches = ref<[string, string][]>([]);
+const currentBranch = ref<string | null>(null);
 const show_clone_repo_popup = ref(false);
 const loading = ref(false);
 const refreshing = ref(false);
@@ -344,16 +345,18 @@ async function loadRepository(path: string): Promise<boolean> {
   errorMessage.value = "";
 
   try {
-    const [nextCommits, nextLocalBranches, nextRemoteBranches, nextChanges] = await Promise.all([
+    const [nextCommits, nextLocalBranches, nextRemoteBranches, nextCurrentBranch, nextChanges] = await Promise.all([
       invoke<CommitView[]>("get_git_log", { repoPath: path }),
       invoke<[string, string][]>("get_local_branches", { repoPath: path }),
       invoke<[string, string][]>("get_remote_branches", { repoPath: path }),
+      invoke<string | null>("get_current_branch", { repoPath: path }),
       invoke<ChangeSnapshot>("get_working_tree_changes", { repoPath: path }),
     ]);
     name.value = path;
     commits.value = nextCommits;
     local_branches.value = nextLocalBranches;
     remote_branches.value = nextRemoteBranches;
+    currentBranch.value = nextCurrentBranch;
     changes.value = nextChanges;
     selectedChange.value = null;
     selectedCommit.value = null;
@@ -369,6 +372,7 @@ async function loadRepository(path: string): Promise<boolean> {
     commits.value = [];
     local_branches.value = [];
     remote_branches.value = [];
+    currentBranch.value = null;
     changes.value = { staged: [], unstaged: [], conflicts: [], conflict_keys: [] };
     selectedChange.value = null;
     selectedCommit.value = null;
@@ -408,10 +412,11 @@ async function refreshRepository() {
   const path = name.value;
   refreshing.value = true;
   try {
-    const [nextCommits, nextLocalBranches, nextRemoteBranches, nextChanges] = await Promise.all([
+    const [nextCommits, nextLocalBranches, nextRemoteBranches, nextCurrentBranch, nextChanges] = await Promise.all([
       invoke<CommitView[]>("get_git_log", { repoPath: path }),
       invoke<[string, string][]>("get_local_branches", { repoPath: path }),
       invoke<[string, string][]>("get_remote_branches", { repoPath: path }),
+      invoke<string | null>("get_current_branch", { repoPath: path }),
       invoke<ChangeSnapshot>("get_working_tree_changes", { repoPath: path }),
     ]);
     if (name.value !== path) return;
@@ -421,6 +426,7 @@ async function refreshRepository() {
     commits.value = nextCommits;
     local_branches.value = nextLocalBranches;
     remote_branches.value = nextRemoteBranches;
+    currentBranch.value = nextCurrentBranch;
     changes.value = nextChanges;
     selectedCommit.value = nextCommits.find((commit) => commit.hash === previousCommitHash) ?? null;
 
@@ -467,6 +473,24 @@ async function createBranch() {
   }
   catch (error) {
     operationError.value = `Could not create branch: ${String(error)}`;
+  }
+}
+
+async function switchBranch(branchName: string) {
+  if (!name.value || branchName === currentBranch.value) return;
+  const confirmed = window.confirm(
+    `Switch to '${branchName}'? Non-conflicting local changes will be kept. Git will stop the switch if it could overwrite your work.`,
+  );
+  if (!confirmed) return;
+
+  try {
+    const repoPath = name.value;
+    await invoke("switch_branch", { repoPath, branchName });
+    await loadRepository(repoPath);
+    operationSuccess.value = `Switched to branch '${branchName}'.`;
+  }
+  catch (error) {
+    operationError.value = `Could not switch branch: ${String(error)}`;
   }
 }
 
@@ -854,10 +878,19 @@ async function git_init() {
         <section class="branch-group">
           <h3><span class="branch-group-icon local-icon">⌁</span> Local <span>{{ local_branches.length }}</span></h3>
           <div v-if="!local_branches.length" class="sidebar-empty">No local branches</div>
-          <div v-for="branch in local_branches" :key="branch[1]" class="branch-item" :title="branch[1]">
+          <button
+            v-for="branch in local_branches"
+            :key="branch[1]"
+            class="branch-item local-branch-button"
+            :class="{ 'current-branch': branch[1] === currentBranch }"
+            :title="branch[1] === currentBranch ? `${branch[1]} (current)` : `Switch to ${branch[1]}`"
+            :disabled="branch[1] === currentBranch"
+            @click="switchBranch(branch[1])"
+          >
             <span class="branch-dot" />
             <span class="branch-name">{{ branch[1] }}</span>
-          </div>
+            <span v-if="branch[1] === currentBranch" class="current-branch-mark">●</span>
+          </button>
         </section>
 
         <section class="branch-group">
@@ -1295,6 +1328,10 @@ async function git_init() {
 .branch-group-icon.remote-icon { color: var(--accent-secondary); }
 .branch-item { min-width: 0; display: flex; align-items: center; gap: 9px; padding: 8px; border-radius: 5px; color: var(--text-secondary); font: 12px ui-monospace, SFMono-Regular, Consolas, monospace; }
 .branch-item:hover { color: var(--text-primary); background: var(--surface-hover); }
+.local-branch-button { width: 100%; border: 0; background: transparent; text-align: left; cursor: pointer; }
+.local-branch-button.current-branch { color: var(--git-branch); cursor: default; }
+.local-branch-button:disabled { opacity: 1; }
+.current-branch-mark { margin-left: auto; font-size: 9px; }
 .branch-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--git-branch); }
 .remote-branch .branch-dot { background: var(--accent-secondary); }
 .branch-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
