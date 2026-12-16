@@ -151,6 +151,122 @@ pub fn merge(repo_path: &str, branch_name: &str) -> Result<String, String> {
     .to_string())
 }
 
+pub fn rebase(repo_path: &str, upstream_name: &str) -> Result<String, String> {
+    let upstream_name = upstream_name.trim();
+    if upstream_name.is_empty()
+        || !Reference::is_valid_name(&format!("refs/heads/{upstream_name}"))
+    {
+        return Err(format!("'{upstream_name}' is not a valid local branch name."));
+    }
+
+    let repository = Repository::open(repo_path).map_err(|error| error.to_string())?;
+    if repository.state() != RepositoryState::Clean {
+        return Err("Finish or abort the current Git operation before rebasing.".to_string());
+    }
+    if !repository
+        .statuses(None)
+        .map_err(|error| error.to_string())?
+        .is_empty()
+    {
+        return Err("Commit or discard local changes before rebasing branches.".to_string());
+    }
+
+    let head = repository.head().map_err(|error| error.to_string())?;
+    let current_reference = head
+        .name()
+        .ok_or_else(|| "Rebase requires an attached local branch.".to_string())?
+        .to_string();
+    let current = head.peel_to_commit().map_err(|error| error.to_string())?;
+    let upstream = repository
+        .find_branch(upstream_name, BranchType::Local)
+        .map_err(|error| error.to_string())?;
+    let upstream_commit = upstream
+        .get()
+        .peel_to_commit()
+        .map_err(|error| error.to_string())?;
+    if current.id() == upstream_commit.id() {
+        return Ok("already up to date".to_string());
+    }
+
+    let base_id = repository
+        .merge_base(current.id(), upstream_commit.id())
+        .map_err(|error| format!("Branches have no common ancestor: {error}"))?;
+    let mut commits_to_replay = Vec::new();
+    let mut cursor = current;
+    while cursor.id() != base_id {
+        if cursor.parent_count() > 1 {
+            return Err("Rebase of merge commits is not supported yet.".to_string());
+        }
+        commits_to_replay.push(cursor.id());
+        cursor = cursor
+            .parent(0)
+            .map_err(|error| format!("Could not find the rebase base commit: {error}"))?;
+    }
+
+    let committer = repository.signature().map_err(|error| error.to_string())?;
+    let mut rewritten_parent = upstream_commit;
+    let replay_count = commits_to_replay.len();
+    for commit_id in commits_to_replay.into_iter().rev() {
+        let original = repository.find_commit(commit_id).map_err(|error| error.to_string())?;
+        let original_parent = original
+            .parent(0)
+            .map_err(|error| error.to_string())?;
+        let base_tree = original_parent.tree().map_err(|error| error.to_string())?;
+        let ours_tree = rewritten_parent.tree().map_err(|error| error.to_string())?;
+        let theirs_tree = original.tree().map_err(|error| error.to_string())?;
+        let mut replay_index = repository
+            .merge_trees(&base_tree, &ours_tree, &theirs_tree, None)
+            .map_err(|error| error.to_string())?;
+        if replay_index.has_conflicts() {
+            return Err(format!(
+                "Rebase conflicts while replaying '{}'. No changes were applied.",
+                original.summary().unwrap_or("commit")
+            ));
+        }
+
+        let tree_id = replay_index
+            .write_tree_to(&repository)
+            .map_err(|error| error.to_string())?;
+        let tree = repository.find_tree(tree_id).map_err(|error| error.to_string())?;
+        let author = original.author();
+        let message = original.message().unwrap_or("Rebased commit");
+        let rewritten_id = repository
+            .commit(
+                None,
+                &author,
+                &committer,
+                message,
+                &tree,
+                &[&rewritten_parent],
+            )
+            .map_err(|error| error.to_string())?;
+        rewritten_parent = repository
+            .find_commit(rewritten_id)
+            .map_err(|error| error.to_string())?;
+    }
+
+    let rebased_tree = rewritten_parent.tree().map_err(|error| error.to_string())?;
+    repository
+        .checkout_tree(rebased_tree.as_object(), Some(CheckoutBuilder::new().safe()))
+        .map_err(|error| format!("Could not apply the rebase safely: {error}"))?;
+    let mut index = repository.index().map_err(|error| error.to_string())?;
+    index.read_tree(&rebased_tree).map_err(|error| error.to_string())?;
+    index.write().map_err(|error| error.to_string())?;
+    repository
+        .find_reference(&current_reference)
+        .and_then(|mut reference| {
+            reference.set_target(rewritten_parent.id(), &format!("rebase onto {upstream_name}"))
+        })
+        .map_err(|error| error.to_string())?;
+
+    Ok(if replay_count == 0 {
+        "fast-forward"
+    } else {
+        "rebased commits"
+    }
+    .to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,6 +475,44 @@ mod tests {
         drop(repository);
 
         assert!(merge(test_repo.path(), "feature").unwrap_err().contains("No merge was applied"));
+
+        let repository = Repository::open(test_repo.path()).unwrap();
+        assert_eq!(repository.head().unwrap().target(), Some(original_head));
+        assert_eq!(fs::read_to_string(test_repo.0.join("shared.txt")).unwrap(), "main change\n");
+        assert_eq!(repository.state(), RepositoryState::Clean);
+    }
+
+    #[test]
+    fn rebases_current_branch_onto_upstream_and_preserves_commit_message() {
+        let (test_repo, current_branch) = setup_diverged_repository(false);
+        let upstream_head = Repository::open(test_repo.path())
+            .unwrap()
+            .find_branch("feature", BranchType::Local)
+            .unwrap()
+            .get()
+            .target()
+            .unwrap();
+
+        assert_eq!(rebase(test_repo.path(), "feature").unwrap(), "rebased commits");
+
+        let repository = Repository::open(test_repo.path()).unwrap();
+        let head = repository.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(repository.head().unwrap().shorthand(), Some(current_branch.as_str()));
+        assert_eq!(head.parent_id(0).unwrap(), upstream_head);
+        assert_eq!(head.message().unwrap(), "main change");
+        assert_eq!(repository.state(), RepositoryState::Clean);
+    }
+
+    #[test]
+    fn rebase_conflict_does_not_change_head_or_working_tree() {
+        let (test_repo, _) = setup_diverged_repository(true);
+        let repository = Repository::open(test_repo.path()).unwrap();
+        let original_head = repository.head().unwrap().target().unwrap();
+        drop(repository);
+
+        assert!(rebase(test_repo.path(), "feature")
+            .unwrap_err()
+            .contains("No changes were applied"));
 
         let repository = Repository::open(test_repo.path()).unwrap();
         assert_eq!(repository.head().unwrap().target(), Some(original_head));

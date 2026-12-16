@@ -151,6 +151,13 @@ async fn merge_branch(repo_path: String, branch_name: String) -> Result<String, 
 }
 
 #[tauri::command]
+async fn rebase_branch(repo_path: String, upstream_name: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || view_models::branch::rebase(&repo_path, &upstream_name))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn stage_file(
     repo_path: String,
     path_key: String,
@@ -315,6 +322,7 @@ pub fn run() {
             create_branch,
             switch_branch,
             merge_branch,
+            rebase_branch,
             stage_file,
             unstage_file,
             apply_hunks,

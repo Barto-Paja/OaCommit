@@ -514,6 +514,26 @@ async function mergeBranch(branchName: string) {
   }
 }
 
+async function rebaseBranch(upstreamName: string) {
+  if (!name.value || !currentBranch.value || upstreamName === currentBranch.value) return;
+  const confirmed = window.confirm(
+    `Rebase '${currentBranch.value}' onto '${upstreamName}'? This rewrites the current branch commits. Local changes must be committed or discarded first.`,
+  );
+  if (!confirmed) return;
+
+  try {
+    const repoPath = name.value;
+    const result = await invoke<string>("rebase_branch", { repoPath, upstreamName });
+    await loadRepository(repoPath);
+    operationSuccess.value = result === "already up to date"
+      ? `Branch '${currentBranch.value}' is already up to date.`
+      : `Rebased '${currentBranch.value}' onto '${upstreamName}' (${result}).`;
+  }
+  catch (error) {
+    operationError.value = `Could not rebase branch: ${String(error)}`;
+  }
+}
+
 onUnmounted(() => {
   window.removeEventListener("focus", handleWindowFocusChange);
   window.removeEventListener("blur", handleWindowFocusChange);
@@ -917,6 +937,13 @@ async function git_init() {
               :aria-label="`Merge ${branch[1]} into ${currentBranch}`"
               @click="mergeBranch(branch[1])"
             >↳</button>
+            <button
+              v-if="branch[1] !== currentBranch && currentBranch"
+              class="branch-rebase-button"
+              :title="`Rebase ${currentBranch} onto ${branch[1]}`"
+              :aria-label="`Rebase ${currentBranch} onto ${branch[1]}`"
+              @click="rebaseBranch(branch[1])"
+            >⇢</button>
           </div>
         </section>
 
@@ -1362,6 +1389,8 @@ async function git_init() {
 .branch-row { display: flex; align-items: center; gap: 2px; }
 .branch-merge-button { width: 26px; height: 26px; flex: none; border: 1px solid transparent; border-radius: 4px; color: var(--text-muted); background: transparent; font-size: 15px; cursor: pointer; }
 .branch-merge-button:hover { border-color: var(--git-branch); color: var(--git-branch); background: var(--surface-hover); }
+.branch-rebase-button { width: 26px; height: 26px; flex: none; border: 1px solid transparent; border-radius: 4px; color: var(--text-muted); background: transparent; font-size: 15px; cursor: pointer; }
+.branch-rebase-button:hover { border-color: var(--accent-secondary); color: var(--accent-secondary); background: var(--surface-hover); }
 .branch-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--git-branch); }
 .remote-branch .branch-dot { background: var(--accent-secondary); }
 .branch-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
