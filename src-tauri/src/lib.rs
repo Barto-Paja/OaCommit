@@ -124,6 +124,13 @@ async fn remove_git_config_value(
 }
 
 #[tauri::command]
+async fn create_branch(repo_path: String, branch_name: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || view_models::branch::create(&repo_path, &branch_name))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn stage_file(
     repo_path: String,
     path_key: String,
@@ -284,6 +291,7 @@ pub fn run() {
             save_git_identity,
             set_git_config_value,
             remove_git_config_value,
+            create_branch,
             stage_file,
             unstage_file,
             apply_hunks,

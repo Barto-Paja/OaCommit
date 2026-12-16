@@ -455,6 +455,21 @@ async function refreshRepository() {
   }
 }
 
+async function createBranch() {
+  if (!name.value) return;
+  const branchName = window.prompt("Name for the new branch:")?.trim();
+  if (!branchName) return;
+
+  try {
+    await invoke("create_branch", { repoPath: name.value, branchName });
+    await refreshRepository();
+    operationSuccess.value = `Created branch '${branchName}'.`;
+  }
+  catch (error) {
+    operationError.value = `Could not create branch: ${String(error)}`;
+  }
+}
+
 onUnmounted(() => {
   window.removeEventListener("focus", handleWindowFocusChange);
   window.removeEventListener("blur", handleWindowFocusChange);
@@ -833,6 +848,7 @@ async function git_init() {
         <div class="sidebar-heading">
           <span class="eyebrow">REPOSITORY</span>
           <h2>Branches</h2>
+          <button class="branch-create-button" :disabled="!name || refreshing" title="Create branch" aria-label="Create branch" @click="createBranch">+</button>
         </div>
 
         <section class="branch-group">
@@ -1266,6 +1282,10 @@ async function git_init() {
 .workspace { min-height: calc(100vh - 76px); display: grid; grid-template-columns: 220px minmax(0, 1fr) auto; }
 .branch-sidebar, .commit-sidebar { min-width: 0; padding: 22px 14px; background: var(--surface-sidebar); }
 .branch-sidebar { border-right: 1px solid var(--border-subtle); display: flex; flex-direction: column; }
+.branch-sidebar .sidebar-heading { position: relative; }
+.branch-create-button { position: absolute; top: 9px; right: 4px; width: 28px; height: 28px; border: 1px solid var(--border-strong); border-radius: 5px; color: var(--text-primary); background: var(--surface-raised); font-size: 19px; line-height: 1; cursor: pointer; }
+.branch-create-button:hover:not(:disabled) { border-color: var(--git-branch); color: var(--git-branch); }
+.branch-create-button:disabled { opacity: 0.45; cursor: not-allowed; }
 .sidebar-heading { position: relative; padding: 0 8px 18px; border-bottom: 1px solid var(--border-subtle); }
 .sidebar-heading h2 { margin: 6px 0 0; color: var(--text-primary); font-size: 17px; font-weight: 650; }
 .branch-group { padding: 18px 0 4px; }
